@@ -158,7 +158,8 @@ test(
 			});
 			const faux = fauxProvider({
 				provider: "offline",
-				models: [{ id: "faux", reasoning: true }],
+				// The CLI's fuzzy resolver matches the preview before parsing `faux:low`.
+				models: [{ id: "faux", reasoning: true }, { id: "faux:low-preview" }],
 				tokensPerSecond: Infinity,
 			});
 			modelRuntime.registerNativeProvider(faux.provider);
@@ -232,8 +233,9 @@ test(
 			);
 			assert.equal(parentTranscripts.length, 1);
 			faux.setResponses([
-				(context, options) => {
+				(context, options, _state, model) => {
 					assert.equal(getCurrentTools(context.messages).length, 0);
+					assert.equal(model.id, "faux");
 					assert.equal(options?.reasoning, "low");
 					return fauxAssistantMessage("fresh result");
 				},

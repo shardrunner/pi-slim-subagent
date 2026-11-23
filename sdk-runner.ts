@@ -530,6 +530,22 @@ async function commitContinuation(
 	}
 }
 
+function resolveInheritedModel(modelRuntime: ModelRuntime, providerId: string, modelId: string) {
+	const catalog = modelRuntime.getModels(providerId);
+	const find = (id: string) => catalog.find((model) => model.id.toLowerCase() === id);
+	const normalizedId = modelId.toLowerCase();
+	const exact = find(normalizedId);
+	if (exact) return { model: exact };
+
+	const separator = modelId.lastIndexOf(":");
+	const thinkingLevel = modelId.slice(separator + 1);
+	if (separator > 0 && isThinkingLevel(thinkingLevel)) {
+		const model = find(modelId.slice(0, separator).toLowerCase());
+		if (model) return { model, thinkingLevel };
+	}
+	throw new Error(`Model "${providerId}/${modelId}" not found in the catalog for provider "${providerId}".`);
+}
+
 async function createSdkSession(request: SdkTaskRequest, services: SdkRunnerServices): Promise<AgentSession> {
 	const { createAgentSession, getAgentDir, ModelRuntime, resolveCliModel, SessionManager, SettingsManager } =
 		await loadPiCodingAgent();
@@ -611,26 +627,24 @@ async function createSdkSession(request: SdkTaskRequest, services: SdkRunnerServ
 	throwIfSetupAborted(request);
 
 	const modelReference = request.agent.model;
-	const providerId = modelReference?.includes("/") ? modelReference.split("/", 1)[0] : undefined;
-	const provider = providerId ? services.parentModelRegistry?.getRegisteredNativeProvider(providerId) : undefined;
+	const separator = modelReference?.indexOf("/") ?? -1;
+	const provider =
+		modelReference && separator > 0
+			? services.parentModelRegistry?.getRegisteredNativeProvider(modelReference.slice(0, separator))
+			: undefined;
 	let modelRuntime = services.modelRuntime;
-	if (provider) {
+	let resolved: Pick<ReturnType<typeof resolveCliModel>, "model" | "thinkingLevel"> | undefined;
+	if (provider && modelReference) {
 		// Don't add this registration to the shared runtime, where it could affect other dispatches.
 		modelRuntime = await ModelRuntime.create({ refreshOnCreate: false });
 		throwIfSetupAborted(request);
 		modelRuntime.registerNativeProvider(provider);
+		resolved = resolveInheritedModel(modelRuntime, provider.id, modelReference.slice(separator + 1));
+	} else if (modelReference) {
+		const cli = resolveCliModel({ cliModel: modelReference, modelRuntime });
+		if (cli.error) throw new Error(cli.error);
+		resolved = cli;
 	}
-
-	const cliModel = provider && modelReference ? modelReference.slice(provider.id.length + 1) : modelReference;
-	const resolved = cliModel ? resolveCliModel({ cliProvider: provider?.id, cliModel, modelRuntime }) : undefined;
-	if (provider) {
-		const model = resolved?.model;
-		const suffix = resolved?.thinkingLevel ? `:${resolved.thinkingLevel}` : "";
-		if (!model || resolved?.warning || `${model.id}${suffix}`.toLowerCase() !== cliModel?.toLowerCase()) {
-			throw new Error(`Model "${modelReference}" not found in the catalog for provider "${provider.id}".`);
-		}
-	}
-	if (resolved?.error) throw new Error(resolved.error);
 	throwIfSetupAborted(request);
 
 	const sessionOptions = buildCreateAgentSessionOptions({
