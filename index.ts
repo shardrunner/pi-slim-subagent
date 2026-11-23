@@ -303,6 +303,10 @@ function assertAgentScopeTrusted(agentScope: AgentScope, projectTrusted: boolean
 }
 
 export default function (pi: ExtensionAPI, sdkServices = createLazySdkRunnerServices()) {
+	const withParentProviders = (parentModelRegistry: ExtensionContext["modelRegistry"]) => async () => ({
+		...(await sdkServices()),
+		parentModelRegistry,
+	});
 	const runRegistry = new ActiveRunRegistry();
 	const continuationLock = new ContinuationLock();
 	const catalogWarnings: string[] = [];
@@ -376,7 +380,7 @@ export default function (pi: ExtensionAPI, sdkServices = createLazySdkRunnerServ
 			});
 			const startedAt = performance.now();
 			const result = await runSingleAgent(
-				{ defaultCwd, agents, sdkServices, runRegistry, signal },
+				{ defaultCwd, agents, sdkServices: withParentProviders(ctx.modelRegistry), runRegistry, signal },
 				{
 					agentName: params.agent!,
 					task: params.task!,
@@ -555,6 +559,7 @@ export default function (pi: ExtensionAPI, sdkServices = createLazySdkRunnerServ
 			const discovery = discoverAgents(defaultCwd, agentScope);
 			reportDiscoveryWarnings(discovery.warnings, ctx);
 			const agents = discovery.agents;
+			const dispatchServices = withParentProviders(ctx.modelRegistry);
 
 			if ("chain" in params) throw new Error("Chain mode is no longer supported");
 			const hasTasks = (params.tasks?.length ?? 0) > 0;
@@ -738,7 +743,7 @@ export default function (pi: ExtensionAPI, sdkServices = createLazySdkRunnerServ
 						const startedAt = performance.now();
 						const dispatch = () =>
 							runSingleAgent(
-								{ defaultCwd, agents, sdkServices, runRegistry, signal },
+								{ defaultCwd, agents, sdkServices: dispatchServices, runRegistry, signal },
 								{
 									agentName: params.agent!,
 									task: params.task!,
@@ -784,7 +789,7 @@ export default function (pi: ExtensionAPI, sdkServices = createLazySdkRunnerServ
 					topLevelTimeoutSeconds: params.timeoutSeconds,
 					defaultCwd,
 					agents,
-					sdkServices,
+					sdkServices: dispatchServices,
 					runRegistry,
 					signal,
 					onUpdate: onUpdate
@@ -822,7 +827,7 @@ export default function (pi: ExtensionAPI, sdkServices = createLazySdkRunnerServ
 				const startedAt = performance.now();
 				const dispatch = () =>
 					runSingleAgent(
-						{ defaultCwd, agents, sdkServices, runRegistry, signal },
+						{ defaultCwd, agents, sdkServices: dispatchServices, runRegistry, signal },
 						{
 							agentName: params.agent!,
 							task: params.task!,

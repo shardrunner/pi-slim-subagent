@@ -1,10 +1,17 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { mkdtempSync, mkdirSync, readdirSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdtempSync, mkdirSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { fauxProvider, fauxAssistantMessage, getCurrentTools, InMemoryCredentialStore } from "@earendil-works/pi-ai";
 import {
+	fauxProvider,
+	fauxAssistantMessage,
+	getCurrentTools,
+	InMemoryCredentialStore,
+	type FauxResponseFactory,
+} from "@earendil-works/pi-ai";
+import {
+	ModelRegistry,
 	ModelRuntime,
 	SessionManager,
 	SettingsManager,
@@ -104,7 +111,7 @@ test("duplicate definitions warn and keep the first source", () => {
 });
 
 test(
-	"registered tools execute with the real SDK and continue durable sessions after reload",
+	"registered tools inherit the requested native provider without loading child extensions and continue after reload",
 	{ timeout: 15_000 },
 	async () => {
 		const root = mkdtempSync(join(tmpdir(), "subagent-integration-"));
@@ -132,12 +139,16 @@ test(
 			mkdirSync(join(root, "agents"));
 			writeFileSync(
 				join(root, "agents", "test.md"),
-				"---\nname: test\ndescription: Test agent\nmodel: offline/faux\ntools: []\n---\nKeep answers short.",
+				"---\nname: test\ndescription: Test agent\nmodel: offline/faux:low\ntools: []\n---\nKeep answers short.",
 			);
 			const malformedPath = join(root, "agents", "malformed.md");
 			writeFileSync(malformedPath, "---\nname: [broken\n---\n");
 			mkdirSync(join(root, "extensions"));
-			writeFileSync(join(root, "extensions", "forbidden.ts"), 'throw new Error("Child loaded extensions");');
+			const extensionMarker = join(root, "child-extension-loaded");
+			writeFileSync(
+				join(root, "extensions", "forbidden.ts"),
+				`import { writeFileSync } from "node:fs";\nwriteFileSync(${JSON.stringify(extensionMarker)}, "loaded");\nexport default () => {};`,
+			);
 			const modelRuntime = await ModelRuntime.create({
 				credentials: new InMemoryCredentialStore(),
 				modelsPath: null,
@@ -145,7 +156,11 @@ test(
 				allowModelNetwork: false,
 				refreshOnCreate: false,
 			});
-			const faux = fauxProvider({ provider: "offline", models: [{ id: "faux" }], tokensPerSecond: Infinity });
+			const faux = fauxProvider({
+				provider: "offline",
+				models: [{ id: "faux", reasoning: true }],
+				tokensPerSecond: Infinity,
+			});
 			modelRuntime.registerNativeProvider(faux.provider);
 			const parent = SessionManager.create(root, join(root, "parent"));
 			parent.appendMessage({ role: "user", content: "parent", timestamp: Date.now() });
@@ -155,10 +170,11 @@ test(
 				cwd: root,
 				isProjectTrusted: () => true,
 				sessionManager: parent,
+				modelRegistry: new ModelRegistry(modelRuntime),
 				hasUI: true,
 				ui: { notify: (message: string, level?: string) => notifications.push({ message, level }) },
 			} as unknown as ExtensionToolContext;
-			register(pi, async () => ({ modelRuntime }));
+			register(pi);
 			for (const name of ["load_subagents", "subagent", "subagent_advanced"]) {
 				assert.equal(tools.get(name)!.exposure, "model-only");
 			}
@@ -216,8 +232,9 @@ test(
 			);
 			assert.equal(parentTranscripts.length, 1);
 			faux.setResponses([
-				(context) => {
+				(context, options) => {
 					assert.equal(getCurrentTools(context.messages).length, 0);
+					assert.equal(options?.reasoning, "low");
 					return fauxAssistantMessage("fresh result");
 				},
 			]);
@@ -262,7 +279,7 @@ test(
 			await events.get("session_shutdown")!({}, ctx);
 			const reopened = SessionManager.open(parent.getSessionFile()!);
 			(ctx as any).sessionManager = reopened;
-			register(pi, async () => ({ modelRuntime }));
+			register(pi);
 			await events.get("session_start")!({ reason: "reload" }, ctx);
 			faux.setResponses([
 				(context) => {
@@ -315,6 +332,52 @@ test(
 				["succeeded", "failed"],
 			);
 			assert.ok(mixed.usage);
+
+			const sessionIds = new Set<string>();
+			const echoTask: FauxResponseFactory = (context, options) => {
+				assert.ok(options?.sessionId);
+				sessionIds.add(options.sessionId);
+				const users = context.messages.filter((message) => message.role === "user");
+				assert.equal(users.length, 1);
+				const content = users[0].content;
+				const text =
+					typeof content === "string"
+						? content
+						: content.flatMap((part) => (part.type === "text" ? [part.text] : [])).join("");
+				return fauxAssistantMessage(`echo: ${text}`);
+			};
+			faux.setResponses([echoTask, echoTask]);
+			const parallel = await invoke("subagent_advanced", {
+				tasks: [
+					{ agent: "test", task: "first marker" },
+					{ agent: "test", task: "second marker" },
+				],
+			});
+			assert.equal(parallel.isError, false, JSON.stringify(parallel.content));
+			assert.match(JSON.stringify(parallel.content), /echo: Task: first marker.*echo: Task: second marker/);
+			assert.equal(sessionIds.size, 2);
+			assert.equal(existsSync(extensionMarker), false);
+
+			// CLI fuzzy model matching would accept this truncated ID; the child must not.
+			writeFileSync(
+				join(root, "agents", "bad-model.md"),
+				"---\nname: bad-model\ndescription: Bad model\nmodel: offline/fau\ntools: []\n---\n",
+			);
+			const callCount = faux.state.callCount;
+			const badModel = await invoke("subagent", { agent: "bad-model", task: "must not run" });
+			assert.equal(badModel.isError, true);
+			assert.match(JSON.stringify(badModel.content), /offline\/fau.*not found/);
+			assert.equal(faux.state.callCount, callCount);
+
+			// An inherited provider must not leak into the shared runtime for unqualified models.
+			writeFileSync(
+				join(root, "agents", "unqualified.md"),
+				"---\nname: unqualified\ndescription: Unqualified model\nmodel: faux\ntools: []\n---\n",
+			);
+			const unqualified = await invoke("subagent", { agent: "unqualified", task: "must not run" });
+			assert.equal(unqualified.isError, true);
+			assert.match(JSON.stringify(unqualified.content), /faux.*not found/);
+			assert.equal(faux.state.callCount, callCount);
 			await assert.rejects(
 				invoke("subagent_advanced", {
 					agent: "malformed",

@@ -1,5 +1,6 @@
 import type {
 	DefaultResourceLoader,
+	ModelRegistry,
 	ModelRuntime,
 	SettingsManager as SettingsManagerType,
 } from "@earendil-works/pi-coding-agent";
@@ -35,7 +36,9 @@ import type {
 	SdkTimerApi,
 } from "./sdk-runner-core.ts";
 
-export type SdkRunnerServices = CoreSdkRunnerServices<ModelRuntime>;
+export type SdkRunnerServices = CoreSdkRunnerServices<ModelRuntime> & {
+	parentModelRegistry?: Pick<ModelRegistry, "getRegisteredNativeProvider">;
+};
 export type SdkRunnerServicesSource =
 	| SdkRunnerServices
 	| PromiseLike<SdkRunnerServices>
@@ -528,7 +531,7 @@ async function commitContinuation(
 }
 
 async function createSdkSession(request: SdkTaskRequest, services: SdkRunnerServices): Promise<AgentSession> {
-	const { createAgentSession, getAgentDir, resolveCliModel, SessionManager, SettingsManager } =
+	const { createAgentSession, getAgentDir, ModelRuntime, resolveCliModel, SessionManager, SettingsManager } =
 		await loadPiCodingAgent();
 	const agentDir = getAgentDir();
 	let sessionManager: SdkSessionManager;
@@ -607,15 +610,32 @@ async function createSdkSession(request: SdkTaskRequest, services: SdkRunnerServ
 	await loader.reload();
 	throwIfSetupAborted(request);
 
-	const resolved = request.agent.model
-		? resolveCliModel({ cliModel: request.agent.model, modelRuntime: services.modelRuntime })
-		: undefined;
+	const modelReference = request.agent.model;
+	const providerId = modelReference?.includes("/") ? modelReference.split("/", 1)[0] : undefined;
+	const provider = providerId ? services.parentModelRegistry?.getRegisteredNativeProvider(providerId) : undefined;
+	let modelRuntime = services.modelRuntime;
+	if (provider) {
+		// Don't add this registration to the shared runtime, where it could affect other dispatches.
+		modelRuntime = await ModelRuntime.create({ refreshOnCreate: false });
+		throwIfSetupAborted(request);
+		modelRuntime.registerNativeProvider(provider);
+	}
+
+	const cliModel = provider && modelReference ? modelReference.slice(provider.id.length + 1) : modelReference;
+	const resolved = cliModel ? resolveCliModel({ cliProvider: provider?.id, cliModel, modelRuntime }) : undefined;
+	if (provider) {
+		const model = resolved?.model;
+		const suffix = resolved?.thinkingLevel ? `:${resolved.thinkingLevel}` : "";
+		if (!model || resolved?.warning || `${model.id}${suffix}`.toLowerCase() !== cliModel?.toLowerCase()) {
+			throw new Error(`Model "${modelReference}" not found in the catalog for provider "${provider.id}".`);
+		}
+	}
 	if (resolved?.error) throw new Error(resolved.error);
 	throwIfSetupAborted(request);
 
 	const sessionOptions = buildCreateAgentSessionOptions({
 		request,
-		services,
+		services: { modelRuntime },
 		agentDir,
 		loader,
 		settingsManager,

@@ -17,7 +17,8 @@ Pi parent session
      active-run registry → /agents (no model call)
             │
             ▼
-     lazy shared ModelRuntime
+     lazy shared ModelRuntime (default)
+       or separate runtime with the requested native provider
             │
             ▼
      SDK child session
@@ -35,6 +36,8 @@ Pi parent session
 ## Why in-process SDK sessions?
 
 The SDK avoids spawning another Pi process per task and makes lifecycle events, usage, cancellation, and session persistence directly available. A lazy runtime avoids initialization until the first actual dispatch; concurrent first callers share initialization.
+
+An agent that names a native provider registered in the parent uses a separate model runtime. The runner passes only the requested registration into that runtime, so it cannot change model selection for other dispatches. Each child still has a separate SDK session and conversation.
 
 The trade-off is weaker failure isolation. A blocked event loop or uncooperative tool can affect the host. This design provides cooperative cancellation and bounded waiting, not process termination. A subprocess/container backend would be a different, valid design when hard isolation matters more than integration overhead. There are no published speedup claims for this implementation.
 

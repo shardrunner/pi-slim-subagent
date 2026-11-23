@@ -141,6 +141,9 @@ Inspect the requested scope and return concise, evidence-backed findings.
 - If `model` is left out, the SDK default is used, which **isn't necessarily the model
   selected in the main session**. A `thinkingLevel` given at dispatch overrides the
   model suffix.
+- A fully qualified `provider/model-id[:thinking]` can use a native provider registered by a
+  parent extension (such as `claude-code`). The model ID must exist in that
+  provider's catalog; the child does not fall back to another model.
 - Invalid definitions are skipped with a warning naming the file; valid ones still load.
 
 ## Behavior and limitations
@@ -177,7 +180,8 @@ Read [SECURITY.md](SECURITY.md) before using agents on sensitive repositories.
 - Subagents run with your OS permissions, environment, working tree and provider
   credentials.
 - Subagents load **no extensions and no skills**. Permission hooks, sandbox hooks,
-  custom tools and extension-only providers from the main session don't carry over.
+  and custom tools from the main session don't carry over. A fully qualified model can
+  reuse its native provider registration, not the rest of the provider extension.
   Project instructions and context are still loaded.
 - Tool traces record lifecycle information, not arguments, results or reasoning.
   Assistant text and task previews can still contain secrets.
@@ -193,15 +197,15 @@ continuation directories once nothing refers to them.
 
 ### Troubleshooting
 
-| Symptom                                    | Check                                                                                                            |
-| ------------------------------------------ | ---------------------------------------------------------------------------------------------------------------- |
-| No agents available / unknown agent        | Copy a definition into `<agent-dir>/agents/`, check its `name`, then run `/reload`.                              |
-| Missing workflow agent                     | `/implement-review` needs both `implementor` and `code-reviewer`.                                                |
-| Model unavailable / authentication failure | Use a model set up and authenticated in Pi settings or `models.json`; extension-only providers aren't passed on. |
-| Custom tool unavailable                    | Subagents only get built-in tools; remove extension tools from the agent's `tools` list.                         |
-| Project trust / cwd rejection              | Trust the project in Pi and use its directory or a subdirectory.                                                 |
-| All slots blocked after a timeout          | Unfinished work still holds every slot. Check `/agents`; see cancellation above.                                 |
-| Setup keeps failing                        | Setup failures are cached. Fix the configuration, then reload once old work has stopped.                         |
+| Symptom                                    | Check                                                                                                                                                              |
+| ------------------------------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| No agents available / unknown agent        | Copy a definition into `<agent-dir>/agents/`, check its `name`, then run `/reload`.                                                                                |
+| Missing workflow agent                     | `/implement-review` needs both `implementor` and `code-reviewer`.                                                                                                  |
+| Model unavailable / authentication failure | Use a model set up and authenticated in Pi. For native extension providers, use the exact `provider/model-id` and verify the provider is registered in the parent. |
+| Custom tool unavailable                    | Subagents only get built-in tools; remove extension tools from the agent's `tools` list.                                                                           |
+| Project trust / cwd rejection              | Trust the project in Pi and use its directory or a subdirectory.                                                                                                   |
+| All slots blocked after a timeout          | Unfinished work still holds every slot. Check `/agents`; see cancellation above.                                                                                   |
+| Setup keeps failing                        | Setup failures are cached. Fix the configuration, then reload once old work has stopped.                                                                           |
 
 ## Development
 

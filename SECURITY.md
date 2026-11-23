@@ -6,7 +6,7 @@ This is a personal automation tool with full user-level system access, not a sec
 
 - A separate model context is not a separate OS identity or filesystem.
 - Child sessions share the process, environment, provider credentials, and working tree. A shell-enabled agent can read or modify anything the Pi process can access and can start descendants.
-- Child extension and skill discovery is disabled. **Parent permission gates, sandbox extensions, path protection, audit hooks, custom tools, and extension-defined providers are not inherited.** Do not delegate assuming those controls are active.
+- Child extension and skill discovery is disabled. **Parent permission gates, sandbox extensions, path protection, audit hooks, and custom tools are not inherited.** A fully qualified agent model can reuse its parent-registered native provider, including that provider's authentication and streaming code. Do not delegate assuming any parent permission controls are active.
 - Tool allowlists restrict available SDK tools, not the capabilities of a shell granted by that allowlist. The sample reviewer omits all shells and mutation tools; customized agents may not.
 - Project-agent scope requires Pi project trust. Protected resources in an explicitly selected external cwd are rejected. Trust checks are not filesystem access controls: context files and tool reads can still contain hostile instructions.
 - Agent definitions are trusted configuration. Project definitions override user names when scope is `both`.
