@@ -171,7 +171,7 @@ test(
 				tools.get(name)!.execute("call", args, undefined, undefined, ctx);
 			const loaded = await invoke("load_subagents", {});
 			assert.deepEqual(active, ["read", "load_subagents", "subagent"]);
-			assert.match(JSON.stringify(loaded.content), /Models: offline\/faux;/);
+			assert.deepEqual(loaded.content, [{ type: "text", text: "Enabled subagent." }]);
 			assert.deepEqual((loaded.details as any).added, ["subagent"]);
 			const alreadyLoaded = await invoke("load_subagents", {});
 			assert.match(JSON.stringify(alreadyLoaded.content), /already enabled/);
@@ -428,10 +428,6 @@ test(
 				.get("subagent")!
 				.execute("call", { model: "offline/faux", task: "test" }, undefined, undefined, unscoped as never);
 			assert.match(JSON.stringify(unscopedResult.content), /unscoped result/);
-			const unscopedLoader = await tools
-				.get("load_subagents")!
-				.execute("call", {}, undefined, undefined, unscoped as never);
-			assert.match(JSON.stringify(unscopedLoader.content), /No enabledModels are configured/);
 			await assert.rejects(
 				invoke("subagent", { model: "faux", task: "one", tasks: [{ model: "faux", task: "two" }] }),
 				/exactly one/,

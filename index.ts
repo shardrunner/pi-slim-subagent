@@ -11,7 +11,7 @@ import { Text } from "@earendil-works/pi-tui";
 import { renderDispatchResult } from "./renderers.ts";
 import { boundWithSpill, formatParallelHandoff, getHandoffText } from "./handoffs.ts";
 import { Type } from "typebox";
-import { formatModelList, resolveChildModel, type ChildModel, type ThinkingLevel } from "./models.ts";
+import { resolveChildModel, type ChildModel, type ThinkingLevel } from "./models.ts";
 import { createLazySdkRunnerServices } from "./sdk-runner.ts";
 import {
 	formatResultStatus,
@@ -301,21 +301,17 @@ export default function (pi: ExtensionAPI, sdkServices = createLazySdkRunnerServ
 			"Enable subagent delegation (single, parallel, resume) for this session. Call before delegating work to a subagent.",
 		promptSnippet: "Subagents available on demand: call load_subagents to enable delegation.",
 		parameters: Type.Object({}),
-		async execute(_toolCallId, _params, _signal, _onUpdate, ctx) {
-			const models =
-				ctx.scopedModels.length > 0
-					? `Models: ${formatModelList(enabledModels(ctx))}; a short name such as "opus" is enough when it identifies one of them.`
-					: "No enabledModels are configured in pi settings; name any available model as provider/id.";
+		async execute() {
 			const active = pi.getActiveTools();
 			if (active.includes(SUBAGENT_TOOL_NAME)) {
 				return {
-					content: [{ type: "text", text: `Subagent delegation is already enabled. ${models}` }],
+					content: [{ type: "text", text: "Subagent delegation is already enabled." }],
 					details: { added: [] },
 				};
 			}
 			pi.setActiveTools([...active, SUBAGENT_TOOL_NAME]);
 			return {
-				content: [{ type: "text", text: `Enabled ${SUBAGENT_TOOL_NAME}. ${models}` }],
+				content: [{ type: "text", text: `Enabled ${SUBAGENT_TOOL_NAME}.` }],
 				details: { added: [SUBAGENT_TOOL_NAME] },
 			};
 		},

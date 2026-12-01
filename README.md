@@ -20,7 +20,7 @@ sandbox.
 ## Features
 
 - **Loaded on demand:** at startup the model only sees a small `load_subagents` tool.
-  The `subagent` tool and the list of models are loaded when they are first needed.
+  The `subagent` tool is loaded when it is first needed.
 - **No agent files:** a subagent is a model name plus a task. Without a model it runs on
   the main session's current model.
 - **Single and parallel runs**, with at most 4 subagents running at once across the
@@ -162,8 +162,7 @@ Anything role-specific belongs in the task, or in a file the task points to.
   enabled and the short names follow whatever version you configure.
 - An exact `provider/id` wins, then an exact model id. A name that matches several
   enabled models, or none, is rejected with the candidates before anything runs.
-- Without `enabledModels`, any model available in Pi can be named, and `load_subagents`
-  does not list them.
+- Without `enabledModels`, any model available in Pi can be named.
 - **`thinkingLevel` is optional.** Left out, the subagent uses the model's `:level`
   suffix in `enabledModels`, then its level in `modelThinkingLevels`, then Pi's default.
 - **Extension providers:** a model from a native provider registered by an extension in
