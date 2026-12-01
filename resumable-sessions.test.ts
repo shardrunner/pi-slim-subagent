@@ -33,13 +33,14 @@ test("a stored session is checked out once and keeps its id when put back", () =
 	sessions.shutdown();
 });
 
-test("unknown and forgotten ids fail loudly", () => {
+test("an unknown id fails loudly and a reserved id reads as running until stored", () => {
 	const sessions = new ResumableSessions();
 	assert.throws(() => sessions.checkout("nope"), /Unknown subagent id "nope"/);
-	const id = sessions.put(entry())!;
-	sessions.checkout(id);
-	sessions.forget(id);
-	assert.throws(() => sessions.checkout(id), /Unknown subagent id/);
+	const id = sessions.reserve();
+	assert.throws(() => sessions.checkout(id), /still running/);
+	const late = entry();
+	assert.equal(sessions.put(late, id), id);
+	assert.equal(sessions.checkout(id), late);
 	sessions.shutdown();
 });
 

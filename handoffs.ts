@@ -33,7 +33,14 @@ export function getHandoffText(result: SingleResult, isError = isFailedResult(re
 /** Bound text for the parent; anything cut is spilled to a file named in the truncation marker. */
 export function boundWithSpill(text: string, bounds: TextBounds, spill: SpillHandoff = spillHandoff): string {
 	if (boundText(text, bounds) === text) return text;
-	return boundText(text, bounds, `[Output truncated. Full output: ${spill(text)}]`);
+	let marker: string;
+	try {
+		marker = `[Output truncated. Full output: ${spill(text)}]`;
+	} catch (error: unknown) {
+		// A full or unwritable temp directory must not cost the parent the finished results.
+		marker = `[Output truncated. Saving the full output failed: ${error instanceof Error ? error.message : String(error)}]`;
+	}
+	return boundText(text, bounds, marker);
 }
 
 export function boundFinalHandoffWithSpill(text: string, spill: SpillHandoff = spillHandoff): string {
@@ -67,13 +74,17 @@ export function formatParallelHandoff(results: readonly SingleResult[], spill: S
 	// Each output section adds a short index header and separators; all agent identities are above.
 	const overhead = results.map((_, i) => `### Result ${i + 1}\n\n\n\n`).join("");
 	const outputs = results.map((r) => getHandoffText(r));
+	// Share the batch budget by what each result needs once it has its own cap applied.
+	const previews = outputs.map((output) =>
+		boundText(output, { maxBytes: FINAL_HANDOFF_MAX_BYTES, maxLines: FINAL_HANDOFF_MAX_LINES }),
+	);
 	const bounds: TextBounds = {
 		maxBytes: Math.max(
 			MIN_SHARE_BYTES,
 			Math.min(
 				FINAL_HANDOFF_MAX_BYTES,
 				sharedCap(
-					outputs.map((output) => Buffer.byteLength(output, "utf8")),
+					previews.map((preview) => Buffer.byteLength(preview, "utf8")),
 					COMBINED_HANDOFF_MAX_BYTES - Buffer.byteLength(summary + overhead),
 				),
 			),
@@ -83,7 +94,7 @@ export function formatParallelHandoff(results: readonly SingleResult[], spill: S
 			Math.min(
 				FINAL_HANDOFF_MAX_LINES,
 				sharedCap(
-					outputs.map((output) => output.split("\n").length),
+					previews.map((preview) => preview.split("\n").length),
 					COMBINED_HANDOFF_MAX_LINES - summary.split("\n").length - results.length * 5,
 				),
 			),

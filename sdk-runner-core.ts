@@ -367,7 +367,7 @@ export interface SdkTaskRequest {
 	observer?: SdkTaskObserver;
 	/** Internal only: an existing child session to prompt again instead of creating one. */
 	session?: SessionLike;
-	/** Internal only: leave a settled session open and return it on the result for a later resume. */
+	/** Internal only: leave the session open and return it on the result for a later resume. */
 	keepSession?: boolean;
 }
 
@@ -550,7 +550,7 @@ export interface SdkTaskResult {
 	cleanupError?: string;
 	/** Internal only. Unsettled work retains its scheduler slot and registry. */
 	settlement?: Promise<void>;
-	/** Internal only: the live child session, present only when it was kept open for a later resume. */
+	/** Internal only: the live child session, kept open for a later resume. Usable once `settlement`, if any, resolves. */
 	session?: SessionLike;
 	timedOut: boolean;
 	aborted: boolean;
@@ -1014,27 +1014,22 @@ export async function collectSdkTask(
 			}
 			unsubscribe = undefined;
 		}
-		// A session is kept for resume only once its prompt and any requested abort have settled.
-		let kept = false;
+		const keep = request.keepSession === true && cancellation !== undefined;
 		const cleanup = async () => {
-			// Never dispose a session while its prompt is still mutating state.
+			// Never dispose or hand back a session while its prompt is still mutating state.
 			if (pendingPrompt) await pendingPrompt.catch(() => undefined);
-			if (request.keepSession && cancellation && !pendingPrompt) {
-				await cancellation.waitForAbort();
-				kept = true;
-			} else if (cancellation) await cancellation.disposeSession(session);
+			if (keep) await cancellation?.waitForAbort();
+			else if (cancellation) await cancellation.disposeSession(session);
 			else await session.dispose();
 		};
 		const cleanupPromise = cleanup().catch((error: unknown) => {
 			diagnose(`session cleanup: ${errorText(error)}`);
 		});
+		if (keep) result.session = session;
 		if (!pendingPrompt && (await settlesWithin(cleanupPromise, cleanupGraceMs))) {
 			if (cancellation) cleanupErrors.push(...cancellation.cleanupErrors);
-			if (kept) result.session = session;
 		} else {
-			result.settlement = cleanupPromise.then(async () => {
-				// The result already went out without this session, so nothing can resume it.
-				if (kept) await cancellation?.disposeSession(session);
+			result.settlement = cleanupPromise.then(() => {
 				for (const error of cancellation?.cleanupErrors ?? []) diagnose(error);
 			});
 			cleanupErrors.push(

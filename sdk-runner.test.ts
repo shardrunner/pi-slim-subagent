@@ -1734,19 +1734,22 @@ test("keeps a timed-out or failed child session once it has settled", async () =
 	assert.equal(failedResult.session, failed);
 });
 
-test("does not keep a child session whose prompt never settles", async () => {
-	const stuck = new FakeSession();
+test("returns a child session that is still stopping together with its settlement", async () => {
+	const slow = new FakeSession();
 	let finishPrompt!: () => void;
-	stuck.promptImpl = () => new Promise<void>((resolve) => (finishPrompt = resolve));
-	const result = await collectSdkTask(request({ keepSession: true, timeoutSeconds: 0.01 }), stuck, undefined, {
+	slow.promptImpl = () => new Promise<void>((resolve) => (finishPrompt = resolve));
+	const result = await collectSdkTask(request({ keepSession: true, timeoutSeconds: 0.01 }), slow, undefined, {
 		cleanupGraceMs: 5,
 	});
 	assert.equal(result.timedOut, true);
-	assert.equal(result.session, undefined);
-	assert.equal(stuck.disposeCalls, 0);
+	assert.equal(result.session, slow);
+	let settled = false;
+	void result.settlement!.then(() => (settled = true));
+	await new Promise((resolve) => setImmediate(resolve));
+	assert.equal(settled, false);
 	finishPrompt();
 	await result.settlement;
-	assert.equal(stuck.disposeCalls, 1);
+	assert.equal(slow.disposeCalls, 0);
 });
 
 test("resumes an existing child session without creating or disposing one", async () => {
@@ -1819,7 +1822,7 @@ test("orchestration keeps child sessions only on request and resumes with the st
 	assert.equal(resumed.state, "succeeded");
 });
 
-test("orchestration hands back a resumed session unless its cleanup is still pending", async () => {
+test("orchestration hands back a resumed session when the runner returns none", async () => {
 	const session = new FakeSession();
 	const resume = { agent: orchestrationAgent("luna"), cwd: "/work", session };
 	const run = (runTask: () => Promise<SdkTaskResult>, signal?: AbortSignal) =>
@@ -1842,11 +1845,6 @@ test("orchestration hands back a resumed session unless its cleanup is still pen
 	// The runner returns no session when it fails before prompting.
 	const early = await run(async () => sdkResult("", { exitCode: 1, stopReason: "error", errorMessage: "bad timeout" }));
 	assert.deepEqual(early.resumable, resume);
-
-	const pending = await run(async () =>
-		sdkResult("", { exitCode: 1, timedOut: true, stopReason: "timeout", settlement: Promise.resolve() }),
-	);
-	assert.equal(pending.resumable, undefined);
 });
 
 test("carries injected tool progress through SingleResult details without changing final content", async () => {

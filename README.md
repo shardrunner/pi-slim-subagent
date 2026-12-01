@@ -96,7 +96,8 @@ Every result carries a subagent id: a single dispatch ends with `[Subagent id: 3
 
 - A resumed subagent keeps its agent, working directory and thinking level; passing a different `agent`, or any `cwd` or `thinkingLevel`, is rejected.
 - Child sessions live only in memory. An id stops working one hour after the subagent's last use, and after `/reload`, `/new`, `/resume`, `/fork` or a Pi restart.
-- A subagent that failed, timed out or was aborted can still be resumed once it has settled, for example to ask what it had found. One that is still running cannot.
+- A subagent that failed, timed out or was aborted can still be resumed, for example to ask what it had found. One that is still running, or still stopping after a timeout or abort, reports "still running" until it settles.
+- In a parallel batch, a top-level `thinkingLevel` applies only to new subagents.
 - Navigating the parent's session tree does not rewind a subagent; it continues from its latest state.
 
 **Resuming a conversation is not filesystem rollback.** Failed or cancelled agents may already have changed files.
@@ -126,15 +127,15 @@ Inspect the requested scope and return concise, evidence-backed findings.
 
 ## Limits and cancellation
 
-| Boundary                    | Policy                                                                                                 |
-| --------------------------- | ------------------------------------------------------------------------------------------------------ |
-| Concurrent child sessions   | 4 shared across single dispatches and batches in a loaded extension module instance                    |
-| Default task timeout        | 1500 seconds (25 minutes), including SDK setup after admission                                         |
-| Advanced timeout override   | Finite positive seconds, at most 7200                                                                  |
-| Individual final handoff    | 24 KiB / 600 lines; the excess is truncated and the full text saved to a temp file named in the output |
-| Combined parallel handoff   | 50 KiB / 2000 lines; only the largest results are shrunk (and saved in full) when a batch exceeds it   |
-| Retained collector messages | Up to 32 messages / 64 KiB; SDK context management is separate                                         |
-| Run tail                    | 32 KiB / 200 lines in memory                                                                           |
+| Boundary                    | Policy                                                                                                                                                                                                 |
+| --------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| Concurrent child sessions   | 4 shared across single dispatches and batches in a loaded extension module instance                                                                                                                    |
+| Default task timeout        | 1500 seconds (25 minutes), including SDK setup after admission                                                                                                                                         |
+| Advanced timeout override   | Finite positive seconds, at most 7200                                                                                                                                                                  |
+| Individual final handoff    | 24 KiB / 600 lines; the excess is truncated and the full text saved to a temp file named in the output                                                                                                 |
+| Combined parallel handoff   | 50 KiB / 2000 lines; only the largest results are shrunk (and saved in full) when a batch exceeds it. Each result keeps at least 512 bytes / 8 lines, so batches of roughly 90+ long results exceed it |
+| Retained collector messages | Up to 32 messages / 64 KiB; SDK context management is separate                                                                                                                                         |
+| Run tail                    | 32 KiB / 200 lines in memory                                                                                                                                                                           |
 
 Queued work is cancellable; queue waiting is outside the per-task execution timeout. If all four slots are quarantined by unsettled work, queued and new tasks fail explicitly without starting. Slots remain reserved until actual cleanup; if some healthy capacity remains, queued work continues through it. These are instance-local limits, not a machine-wide compute quota or spending cap. Avoid concurrent builds and overlapping edits to the same files.
 
@@ -146,7 +147,7 @@ A truncated final handoff is saved in full to a temp file named in the output. N
 
 ## Guided implement/review workflow
 
-`/implement-review <task>` sends the parent a protocol with unique thread names:
+`/implement-review <task>` sends the parent this protocol; follow-ups resume each subagent by its id:
 
 1. Implement and commit; report the commit SHA and base.
 2. Review the exact change, with diff and validation evidence supplied by the parent.

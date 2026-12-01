@@ -304,10 +304,6 @@ async function createSdkSession(request: SdkTaskRequest, services: SdkRunnerServ
 	const { session } = await createAgentSession(
 		sessionOptions as Parameters<PiCodingAgentModule["createAgentSession"]>[0],
 	);
-	const thinkingLevel = (session as unknown as { thinkingLevel?: unknown }).thinkingLevel;
-	if (isThinkingLevel(thinkingLevel)) {
-		request.observer?.observeEvent({ phase: "setup", thinkingLevel });
-	}
 	return session as AgentSession;
 }
 
@@ -397,6 +393,8 @@ async function runSdkTaskImpl(
 	}
 
 	const session = setupOutcome.session;
+	const thinkingLevel = (session as unknown as { thinkingLevel?: unknown } | undefined)?.thinkingLevel;
+	if (isThinkingLevel(thinkingLevel)) request.observer?.observeEvent({ phase: "setup", thinkingLevel });
 	try {
 		cancellation.attachSession(session);
 	} catch (error: unknown) {

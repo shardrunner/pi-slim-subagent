@@ -298,14 +298,22 @@ export default function (pi: ExtensionAPI, sdkServices = createLazySdkRunnerServ
 		return checkedOut;
 	};
 
-	/** Hand each child session back to the store; a resumed one that did not survive is dropped. */
+	/** Store each child session and give its result the id the parent resumes it with. */
 	const settleResumes = (results: readonly SingleResult[], items: readonly DispatchItem[]): void => {
 		results.forEach((result, index) => {
-			const resumedId = items[index].resume;
-			if (result.resumable !== undefined) result.resumeId = sessions.put(result.resumable, resumedId);
-			else if (resumedId !== undefined) sessions.forget(resumedId);
+			const entry = result.resumable;
+			if (entry === undefined) return;
+			if (result.settlement === undefined) {
+				result.resumeId = sessions.put(entry, items[index].resume);
+				return;
+			}
+			// Still cleaning up after a timeout or abort: the id reads as running until the child settles.
+			const id = items[index].resume ?? sessions.reserve();
+			result.resumeId = id;
+			void result.settlement.then(() => sessions.put(entry, id));
 		});
 	};
+
 	const catalogWarnings: string[] = [];
 	const userAgentCatalog = formatAgentList(
 		discoverUserAgents((warning) => catalogWarnings.push(warning)),
@@ -361,12 +369,15 @@ export default function (pi: ExtensionAPI, sdkServices = createLazySdkRunnerServ
 				projectTrusted: ctx.isProjectTrusted(),
 				configDirName: CONFIG_DIR_NAME,
 			});
-			const cwd = validateChildCwd({
-				requestedCwd: params.cwd,
-				defaultCwd,
-				projectTrusted: ctx.isProjectTrusted(),
-				configDirName: CONFIG_DIR_NAME,
-			});
+			const cwd =
+				params.resume === undefined
+					? validateChildCwd({
+							requestedCwd: params.cwd,
+							defaultCwd,
+							projectTrusted: ctx.isProjectTrusted(),
+							configDirName: CONFIG_DIR_NAME,
+						})
+					: undefined;
 			const { agents, warnings } = discoverAgents(defaultCwd, "user");
 			reportDiscoveryWarnings(warnings, ctx);
 			const makeDetails = (results: SingleResult[], elapsedMs?: number): SubagentDetails => ({
@@ -555,6 +566,9 @@ export default function (pi: ExtensionAPI, sdkServices = createLazySdkRunnerServ
 			const modeCount = Number(hasTasks) + Number(hasSingle);
 			if (modeCount !== 1) {
 				throw new Error("Provide exactly one subagent mode: single or parallel");
+			}
+			if (hasTasks && params.resume !== undefined) {
+				throw new Error("In parallel mode, put resume on the task it applies to");
 			}
 
 			const makeDetails =

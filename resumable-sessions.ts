@@ -31,7 +31,7 @@ export class ResumableSessions {
 		this.#createId = options.createId ?? (() => randomBytes(3).toString("hex"));
 	}
 
-	/** Take a session out for a run. It stays unavailable until `put` back or `forget`. */
+	/** Take a session out for a run. It stays unavailable until `put` back. */
 	checkout(id: string): ResumableSession {
 		if (this.#running.has(id)) throw new Error(`Subagent "${id}" is still running; wait for it before resuming`);
 		const idle = this.#idle.get(id);
@@ -46,27 +46,28 @@ export class ResumableSessions {
 		return idle.entry;
 	}
 
-	/** Register a session after a run and restart its expiry. Returns its id, or undefined after shutdown. */
-	put(entry: ResumableSession, id?: string): string | undefined {
-		if (id !== undefined) this.#running.delete(id);
+	/** Reserve an id for a session that is still cleaning up; it reads as running until `put`. */
+	reserve(): string {
+		let id = this.#createId();
+		while (this.#idle.has(id) || this.#running.has(id)) id = this.#createId();
+		this.#running.add(id);
+		return id;
+	}
+
+	/** Store a session after a run and restart its expiry. Returns its id, or undefined after shutdown. */
+	put(entry: ResumableSession, id: string = this.reserve()): string | undefined {
+		this.#running.delete(id);
 		if (this.#closed) {
 			dispose(entry.session);
 			return undefined;
 		}
-		let assigned = id ?? this.#createId();
-		while (this.#idle.has(assigned) || this.#running.has(assigned)) assigned = this.#createId();
 		const timer = setTimeout(() => {
-			this.#idle.delete(assigned);
+			this.#idle.delete(id);
 			dispose(entry.session);
 		}, this.#ttlMs);
 		timer.unref();
-		this.#idle.set(assigned, { entry, timer });
-		return assigned;
-	}
-
-	/** A checked-out session did not survive its run. */
-	forget(id: string): void {
-		this.#running.delete(id);
+		this.#idle.set(id, { entry, timer });
+		return id;
 	}
 
 	shutdown(): void {

@@ -89,6 +89,31 @@ test("parallel handoffs spill the untruncated child output", () => {
 	assert.match(output, /\[Output truncated\. Full output: \/spill\/1\]$/);
 });
 
+test("parallel handoffs share the budget by what each result needs after its own cap", () => {
+	// Three many-line reports shrink to about 9 KB each at the line cap, leaving room for a 20 KiB one-liner.
+	const manyLines = Array.from({ length: 1500 }, (_, i) => `line ${i} xxxxx`).join("\n");
+	const oneLine = "o".repeat(20 * 1024);
+	const spilled: string[] = [];
+	const output = formatParallelHandoff(
+		[result("a", manyLines), result("b", manyLines), result("c", manyLines), result("wide", oneLine)],
+		(text) => `/spill/${spilled.push(text)}`,
+	);
+	assert.ok(output.includes(oneLine));
+	assert.deepEqual(spilled, [manyLines, manyLines, manyLines]);
+	assert.ok(Buffer.byteLength(output) <= COMBINED_HANDOFF_MAX_BYTES);
+});
+
+test("a failed spill keeps the bounded output and says why", () => {
+	const bounded = boundWithSpill("x".repeat(1000), { maxBytes: 200, maxLines: 10 }, () => {
+		throw new Error("ENOSPC: no space left on device");
+	});
+	assert.match(
+		bounded,
+		/^x+\n\n\[Output truncated\. Saving the full output failed: ENOSPC: no space left on device\]$/,
+	);
+	assert.ok(Buffer.byteLength(bounded) <= 200);
+});
+
 test("single handoffs spill to a readable file only when over budget", () => {
 	const bounds = { maxBytes: 200, maxLines: 10 };
 	assert.equal(boundWithSpill("short", bounds), "short");
@@ -350,6 +375,11 @@ test(
 				/still running/,
 			);
 			await assert.rejects(invoke("subagent_advanced", { tasks: [{ task: "x" }] }), /Provide agent/);
+			await assert.rejects(
+				invoke("subagent_advanced", { resume: id, tasks: [{ agent: "test", task: "x" }] }),
+				/put resume on the task/,
+			);
+			await assert.rejects(invoke("subagent", { resume: id, cwd: "/nonexistent", task: "x" }), /keeps its cwd/);
 			faux.setResponses([fauxAssistantMessage("walnut once more")]);
 			const afterRejections = await invoke("subagent_advanced", { resume: id, task: "And again?" });
 			assert.match(JSON.stringify(afterRejections.content), /walnut once more/);

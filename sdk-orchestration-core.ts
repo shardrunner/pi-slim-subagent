@@ -47,7 +47,7 @@ export interface SingleResult {
 	/** Internal only; never serialize into tool details. */
 	fullOutput?: SdkTaskResult["fullOutput"];
 	progress?: SdkTaskResult["progress"];
-	/** Internal only: the live child session, kept open so the parent can resume it. */
+	/** Internal only: the live child session, kept open so the parent can resume it once `settlement`, if any, resolves. */
 	resumable?: ResumableSession;
 	/** The id the parent passes as `resume` to prompt this child again. */
 	resumeId?: string;
@@ -195,8 +195,8 @@ function adaptSdkResult(
 	result: SdkTaskResult,
 	kept?: Pick<ResumableSession, "cwd"> & { resumed?: ResumableSession },
 ): SingleResult {
-	// A resumed session the runner did not return is intact unless its cleanup is still pending.
-	const session = result.session ?? (result.settlement === undefined ? kept?.resumed?.session : undefined);
+	// Nothing disposes a resumed session, so it is handed back even when the runner returned early.
+	const session = result.session ?? kept?.resumed?.session;
 	return {
 		state: result.aborted ? "cancelled" : isFailedResult(result) ? "failed" : "succeeded",
 		settlement: result.settlement,
@@ -266,7 +266,8 @@ export async function runSingleAgent(
 		release = await (context.scheduler ?? sharedScheduler).acquire(context.signal);
 		if (context.signal?.aborted) throw new Error("Subagent was aborted while queued");
 		const cwd = request.resume?.cwd ?? request.cwd ?? context.defaultCwd;
-		const thinkingLevel = request.thinkingLevel ?? agent.thinkingLevel;
+		// A resumed session keeps the level it started with; the runner reports it once known.
+		const thinkingLevel = request.resume === undefined ? (request.thinkingLevel ?? agent.thinkingLevel) : undefined;
 		const activeRun = context.runRegistry?.start({
 			agent: request.agentName,
 			task: request.task,

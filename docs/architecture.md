@@ -75,7 +75,7 @@ The loader and both dispatch tools use `model-only` exposure. Direct parent-mode
 Every dispatch asks the collector to keep its child session open. Once the prompt and any requested abort have settled, the session goes into `ResumableSessions` under a short random id, which is appended to the handoff. Passing that id as `resume` checks the session out, prompts it again, and puts it back under the same id.
 
 - **Check-out is exclusive.** A session is out of the store while it runs, so a second resume of the same id fails. All resumed ids in a call are checked out before anything runs; if one is rejected, the others are put back.
-- **Settled means resumable.** Failed, timed-out and aborted runs keep their session. A run whose prompt or abort does not settle within the cleanup grace period is disposed when it finally settles and cannot be resumed.
+- **Settled means resumable.** Failed, timed-out and aborted runs keep their session. A run whose prompt or abort does not settle within the cleanup grace period still returns its id, reserved as running; the session is stored when cleanup actually completes.
 - **Expiry is a timer.** A session is disposed one hour after its last use, matching a long prompt-cache lifetime, and all of them on `session_shutdown`. The instance belongs to one parent session, so ids never resolve across sessions.
 - **Nothing is persisted.** There is no transcript, record or lock on disk, and so nothing to validate or clean up. Filesystem effects of a child are never reverted.
 
@@ -83,7 +83,7 @@ Every dispatch asks the collector to keep its child session open. Once the promp
 
 - Lifecycle state is explicit, not inferred from a partially populated exit code.
 - Parallel handoffs reserve status for every agent before distributing output space. A verbose early result cannot erase a later failure.
-- Handoff bounds are lossless. Text cut from a final handoff is written to a temp file named in the truncation marker. A parallel batch over its combined budget shrinks only its largest results; smaller ones stay whole.
+- Handoff bounds are lossless for completed messages. Text cut from a final handoff is written to a temp file named in the truncation marker; only a reply interrupted mid-stream, or a failed write, is cut without one. A parallel batch over its combined budget shrinks only its largest results; smaller ones stay whole.
 - Tool traces contain names/events only; payloads and private reasoning are not serialized into them.
 - Multipart assistant text shares one aggregate byte/line budget and marks omitted text. Streaming truncation uses explicit state, never a marker-string comparison.
 - Collector text/messages are bounded before being retained. This does not cap the SDK's own context or allocations made by a provider/tool before it emits an event.
