@@ -303,13 +303,7 @@ export default function (pi: ExtensionAPI, sdkServices = createLazySdkRunnerServ
 		parameters: Type.Object({}),
 		async execute() {
 			const active = pi.getActiveTools();
-			if (active.includes(SUBAGENT_TOOL_NAME)) {
-				return {
-					content: [{ type: "text", text: "Subagent delegation is already enabled." }],
-					details: { added: [] },
-				};
-			}
-			pi.setActiveTools([...active, SUBAGENT_TOOL_NAME]);
+			if (!active.includes(SUBAGENT_TOOL_NAME)) pi.setActiveTools([...active, SUBAGENT_TOOL_NAME]);
 			return {
 				content: [{ type: "text", text: `Enabled ${SUBAGENT_TOOL_NAME}.` }],
 				details: { added: [SUBAGENT_TOOL_NAME] },
