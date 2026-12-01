@@ -266,7 +266,7 @@ export function truncateUtf8AtByteLimit(value: string, maxBytes: number): { text
 	return { text: value.slice(0, index), byteLength };
 }
 
-export function boundText(value: string, bounds: TextBounds): string {
+export function boundText(value: string, bounds: TextBounds, marker = "[Output truncated.]"): string {
 	if (!Number.isInteger(bounds.maxBytes) || bounds.maxBytes < 1) {
 		throw new Error("Text maxBytes must be a positive integer");
 	}
@@ -278,7 +278,6 @@ export function boundText(value: string, bounds: TextBounds): string {
 	const lines = byteBounded.split("\n");
 	if (byteBounded.length === value.length && lines.length <= bounds.maxLines) return value;
 
-	const marker = "[Output truncated.]";
 	if (bounds.maxLines === 1 || bounds.maxBytes <= Buffer.byteLength(marker, "utf8")) {
 		return truncateUtf8AtByteLimit(marker, bounds.maxBytes).text;
 	}
@@ -567,6 +566,8 @@ export interface SdkTaskResult {
 	/** Bounded metadata-only observability trace; no tool arguments/results or reasoning text. */
 	trace: string[];
 	streamingText?: string;
+	/** Internal only: the untruncated final assistant text, set only when `messages` holds a truncated copy. */
+	fullOutput?: string;
 	progress?: SdkProgress;
 	usage: UsageStats;
 	model?: string;
@@ -878,6 +879,7 @@ export async function collectSdkTask(
 				reasoningTraceActive = false;
 				lastEmittedStreamingText = undefined;
 				result.streamingText = undefined;
+				result.fullOutput = undefined;
 			}
 			return;
 		}
@@ -922,22 +924,23 @@ export async function collectSdkTask(
 			if (!message || typeof message.role !== "string") return;
 			if (message.role === "assistant") {
 				flushStreamingUpdate();
-				if (!observedOutputInMessage && Array.isArray(message.content)) {
-					const finalizedText = message.content
-						.filter((part): part is { type: "text"; text: string } =>
-							Boolean(
-								part &&
-									typeof part === "object" &&
-									(part as Record<string, unknown>).type === "text" &&
-									typeof (part as Record<string, unknown>).text === "string",
-							),
-						)
-						.map((part) => part.text)
-						.join("");
-					if (finalizedText) appendObservedOutput(finalizedText);
-				}
+				const finalizedText = Array.isArray(message.content)
+					? message.content
+							.filter((part): part is { type: "text"; text: string } =>
+								Boolean(
+									part &&
+										typeof part === "object" &&
+										(part as Record<string, unknown>).type === "text" &&
+										typeof (part as Record<string, unknown>).text === "string",
+								),
+							)
+							.map((part) => part.text)
+							.join("")
+					: "";
+				if (!observedOutputInMessage && finalizedText) appendObservedOutput(finalizedText);
 				recordAssistantMessage(message);
 				result.messages.push(sanitizeAssistantMessage(message));
+				result.fullOutput = boundFinalHandoff(finalizedText) === finalizedText ? undefined : finalizedText;
 				while (
 					result.messages.length > 1 &&
 					(result.messages.length > RETAINED_MESSAGES_MAX_COUNT ||

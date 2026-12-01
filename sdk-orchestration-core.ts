@@ -50,6 +50,8 @@ export interface SingleResult {
 	timeoutSeconds: number;
 	timing: SdkTiming;
 	streamingText?: string;
+	/** Internal only; never serialize into tool details. */
+	fullOutput?: SdkTaskResult["fullOutput"];
 	progress?: SdkTaskResult["progress"];
 	/** Internal only: a committed continuation pointer. */
 	continuation?: ContinuationRecord;
@@ -260,6 +262,7 @@ function adaptSdkResult(
 		timeoutSeconds,
 		timing: result.timing,
 		streamingText: result.streamingText,
+		fullOutput: result.fullOutput,
 		progress: result.progress,
 		...(continuation === undefined ? {} : { continuation }),
 	};

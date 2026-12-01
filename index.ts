@@ -19,7 +19,7 @@ import {
 } from "@earendil-works/pi-coding-agent";
 import { Text } from "@earendil-works/pi-tui";
 import { renderCompactDispatchResult, renderAdvancedDispatchResult } from "./renderers.ts";
-import { formatParallelHandoff } from "./handoffs.ts";
+import { boundFinalHandoffWithSpill, formatParallelHandoff, getHandoffText } from "./handoffs.ts";
 import { Type } from "typebox";
 import { type AgentConfig, type AgentScope, discoverAgents, discoverUserAgents, formatAgentList } from "./agents.ts";
 import { buildImplementReviewWorkflowPrompt, createImplementReviewThreadNames } from "./implement-review.ts";
@@ -154,12 +154,6 @@ export interface SubagentDetails {
 	results: SubagentResultDetails[];
 	continuation?: ContinuationRecord;
 	elapsedMs?: number;
-}
-
-function getResultOutput(result: SingleResult, isError = isFailedResult(result)): string {
-	const currentOutput = getCurrentOutput(result);
-	if (isError) return result.errorMessage || result.stderr || currentOutput || "(no output)";
-	return currentOutput || "(no output)";
 }
 
 function boundModelVisibleContent(output: string): string {
@@ -347,7 +341,7 @@ export default function (pi: ExtensionAPI, sdkServices = createLazySdkRunnerServ
 			`Available agents: ${catalogText}.`,
 			SUBAGENT_DISPATCH_GUIDANCE,
 			"Omit cwd to inherit the parent working directory.",
-			`Final handoffs are capped at ${FINAL_HANDOFF_MAX_LINES} lines or ${FINAL_HANDOFF_MAX_BYTES} bytes.`,
+			`A final handoff over ${FINAL_HANDOFF_MAX_LINES} lines or ${FINAL_HANDOFF_MAX_BYTES} bytes is truncated, with the full text saved to a file named in the output.`,
 		].join(" "),
 		parameters: CompactSubagentParams,
 
@@ -396,12 +390,12 @@ export default function (pi: ExtensionAPI, sdkServices = createLazySdkRunnerServ
 			);
 			const elapsedMs = performance.now() - startedAt;
 			const output =
-				getResultOutput(result) + (isFailedResult(result) && warnings.length ? `\n${warnings.join("\n")}` : "");
+				getHandoffText(result) + (isFailedResult(result) && warnings.length ? `\n${warnings.join("\n")}` : "");
 			return {
 				content: [
 					{
 						type: "text",
-						text: boundModelVisibleContent(
+						text: boundFinalHandoffWithSpill(
 							isFailedResult(result) ? `Agent ${formatResultStatus(result) || "failed"}: ${output}` : output,
 						),
 					},
@@ -526,7 +520,7 @@ export default function (pi: ExtensionAPI, sdkServices = createLazySdkRunnerServ
 		description: [
 			"Delegate tasks to subagents: single (agent + task) or parallel (tasks).",
 			"Dispatches are fresh unless a single-mode continuation is created or resumed.",
-			`Each final handoff is capped at ${FINAL_HANDOFF_MAX_LINES} lines or ${FINAL_HANDOFF_MAX_BYTES} bytes; a parallel batch shares ${COMBINED_HANDOFF_MAX_LINES} lines or ${COMBINED_HANDOFF_MAX_BYTES} bytes evenly, so larger batches leave less per task.`,
+			`A final handoff over ${FINAL_HANDOFF_MAX_LINES} lines or ${FINAL_HANDOFF_MAX_BYTES} bytes, or the largest ones in a parallel batch over ${COMBINED_HANDOFF_MAX_LINES} lines or ${COMBINED_HANDOFF_MAX_BYTES} bytes, is truncated, with the full text saved to a file named in the output.`,
 			"Omit optional parameters to use their defaults.",
 		].join(" "),
 		parameters: SubagentParams,
@@ -660,12 +654,12 @@ export default function (pi: ExtensionAPI, sdkServices = createLazySdkRunnerServ
 
 			const finalizeSingleResult = (result: SingleResult, elapsedMs: number): AgentToolResult<SubagentDetails> => {
 				const isError = isFailedResult(result);
-				const output = getResultOutput(result, isError);
+				const output = getHandoffText(result, isError);
 				return {
 					content: [
 						{
 							type: "text",
-							text: boundModelVisibleContent(
+							text: boundFinalHandoffWithSpill(
 								isError ? `Agent ${formatResultStatus(result) || "failed"}: ${output}` : output,
 							),
 						},

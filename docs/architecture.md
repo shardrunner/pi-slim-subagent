@@ -50,7 +50,7 @@ The trade-off is weaker failure isolation. A blocked event loop or uncooperative
 | `sdk-runner-core.ts`        | Event collection, cancellation, retention and text bounds                                       |
 | `continuation.ts`           | Strict records, path/owner/ancestry validation, in-memory contention guard                      |
 | `run-registry.ts`           | Instance-local in-memory run snapshots and bounded tails                                        |
-| `handoffs.ts`               | Fair parallel output allocation                                                                 |
+| `handoffs.ts`               | Handoff bounding, spill files, parallel output allocation                                       |
 | `renderers.ts`              | TUI presentation independent of execution                                                       |
 | `implement-review.ts`       | Generated guided workflow, not a state machine                                                  |
 
@@ -87,6 +87,7 @@ This is not an atomic transaction spanning two session files. A crash after chil
 
 - Lifecycle state is explicit, not inferred from a partially populated exit code.
 - Parallel handoffs reserve status for every agent before distributing output space. A verbose early result cannot erase a later failure.
+- Handoff bounds are lossless. Text cut from a final handoff is written to a temp file named in the truncation marker. A parallel batch over its combined budget shrinks only its largest results; smaller ones stay whole.
 - Tool traces contain names/events only; payloads and private reasoning are not serialized into them.
 - Multipart assistant text shares one aggregate byte/line budget and marks omitted text. Streaming truncation uses explicit state, never a marker-string comparison.
 - Collector text/messages are bounded before being retained. This does not cap the SDK's own context or allocations made by a provider/tool before it emits an event.

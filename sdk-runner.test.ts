@@ -906,6 +906,25 @@ test("does not emit a coalesced update after cancellation cleanup", async () => 
 	assert.equal(updates.length, updateCount);
 });
 
+test("keeps the full text of an over-budget final message for spilling", async () => {
+	const big = Array.from({ length: 1000 }, (_, index) => `finding ${index}`).join("\n");
+	for (const [text, expected] of [
+		[big, big],
+		["short", undefined],
+	] as const) {
+		const session = new FakeSession();
+		session.promptImpl = async () => {
+			session.emit({ type: "message_start", message: { role: "assistant", content: [] } });
+			session.emit({
+				type: "message_end",
+				message: { role: "assistant", content: [{ type: "text", text }], stopReason: "stop" },
+			});
+		};
+		const result = await collectSdkTask(request(), session, undefined, { startedAt: 0, setupMs: 0 });
+		assert.equal(result.fullOutput, expected);
+	}
+});
+
 test("measures model-phase timings from the prompt timestamp", async () => {
 	const session = new FakeSession();
 	const updates: SdkTaskUpdate[] = [];

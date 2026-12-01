@@ -1,8 +1,8 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { mkdtempSync, mkdirSync, readdirSync, rmSync, writeFileSync } from "node:fs";
+import { mkdtempSync, mkdirSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { fauxProvider, fauxAssistantMessage, getCurrentTools, InMemoryCredentialStore } from "@earendil-works/pi-ai";
 import {
 	ModelRuntime,
@@ -21,7 +21,7 @@ import { Type } from "typebox";
 import register from "./index.ts";
 import { renderAdvancedDispatchResult, renderCompactDispatchResult } from "./renderers.ts";
 import { parseAgentDefinition, loadAgentsFromDir } from "./agents.ts";
-import { formatParallelHandoff } from "./handoffs.ts";
+import { boundWithSpill, formatParallelHandoff } from "./handoffs.ts";
 import {
 	collectSdkTask,
 	createEmptyUsage,
@@ -47,19 +47,60 @@ function result(agent: string, text: string, failed = false): SingleResult {
 	};
 }
 
-test("parallel handoffs retain every agent status and a fair share of each result", () => {
-	for (let count = 1; count <= 8; count++) {
+test("parallel handoffs retain every agent status and stay within the combined budget", () => {
+	for (const count of [1, 8, 20]) {
+		const spilled: string[] = [];
 		const results = Array.from({ length: count }, (_, i) =>
 			result(`agent-${i}`, `finding-${i}\n` + "😀".repeat(30_000), i === count - 1),
 		);
-		const output = formatParallelHandoff(results);
+		const output = formatParallelHandoff(results, (text) => `/spill/${spilled.push(text)}`);
 		for (let i = 0; i < count; i++) {
 			assert.match(output, new RegExp(`agent-${i}:`));
-			assert.match(output, new RegExp(`finding-${i}`));
+			assert.match(output, new RegExp(`finding-${i}\n`));
+			assert.match(output, new RegExp(`\\[Output truncated\\. Full output: /spill/${i + 1}\\]`));
 		}
+		assert.deepEqual(
+			spilled,
+			results.map((r) => (r.messages[0].content as Array<{ text: string }>)[0].text),
+		);
 		assert.match(output, new RegExp(`agent-${count - 1}: failed`));
 		assert.ok(Buffer.byteLength(output) <= COMBINED_HANDOFF_MAX_BYTES);
 		assert.ok(output.split("\n").length <= COMBINED_HANDOFF_MAX_LINES);
+	}
+});
+
+test("parallel handoffs only shrink the results that exceed the shared budget", () => {
+	const small = Array.from({ length: 19 }, (_, i) => result(`small-${i}`, `small finding ${i} ` + "s".repeat(500)));
+	const big = result("big", "big finding\n" + "b".repeat(100_000));
+	const spilled: string[] = [];
+	const output = formatParallelHandoff([...small, big], (text) => `/spill/${spilled.push(text)}`);
+	for (let i = 0; i < small.length; i++) assert.ok(output.includes(`small finding ${i} ` + "s".repeat(500)));
+	assert.equal(spilled.length, 1);
+	assert.match(output, /big finding\nb{20000,}\n\n\[Output truncated\. Full output: \/spill\/1\]/);
+	assert.ok(Buffer.byteLength(output) <= COMBINED_HANDOFF_MAX_BYTES);
+});
+
+test("parallel handoffs spill the untruncated child output", () => {
+	const full = "f".repeat(40_000);
+	const truncated = { ...result("big", "f".repeat(100)), fullOutput: full };
+	const spilled: string[] = [];
+	const output = formatParallelHandoff([truncated], (text) => `/spill/${spilled.push(text)}`);
+	assert.deepEqual(spilled, [full]);
+	assert.match(output, /\[Output truncated\. Full output: \/spill\/1\]$/);
+});
+
+test("single handoffs spill to a readable file only when over budget", () => {
+	const bounds = { maxBytes: 200, maxLines: 10 };
+	assert.equal(boundWithSpill("short", bounds), "short");
+	const full = "x".repeat(1000);
+	const bounded = boundWithSpill(full, bounds);
+	const spillPath = /\[Output truncated\. Full output: (.+)\]$/.exec(bounded)?.[1];
+	assert.ok(spillPath);
+	try {
+		assert.equal(readFileSync(spillPath, "utf8"), full);
+		assert.ok(Buffer.byteLength(bounded) <= bounds.maxBytes);
+	} finally {
+		rmSync(dirname(spillPath), { recursive: true });
 	}
 });
 
