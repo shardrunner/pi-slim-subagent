@@ -355,7 +355,16 @@ export interface SdkTaskObserver {
 	appendOutput(delta: string): void;
 	appendTrace?(entry: string): void;
 	/** The live child session, once it exists, for viewing and steering the run. */
-	attachSession?(session: SessionLike): void;
+	attachSession?(session: SessionLike, control: SdkRunControl): void;
+}
+
+/** What an operator can do to a run beyond watching it. */
+export interface SdkRunControl {
+	/**
+	 * Abort the child's current turn and prompt it with `text` instead. The run and its limits continue.
+	 * Throws once the run is stopping.
+	 */
+	interrupt(text: string): void;
 }
 
 export interface SdkTaskRequest {
@@ -692,6 +701,16 @@ export async function collectSdkTask(
 	const cleanupErrors: string[] = [];
 	let cancellation: SdkTaskCancellation | undefined;
 	let pendingPrompt: Promise<unknown> | undefined;
+	/** An operator message waiting to replace the child's current turn, and what wakes the run loop for it. */
+	let interruptText: string | undefined;
+	let wakeForInterrupt: (() => void) | undefined;
+	const control: SdkRunControl = {
+		interrupt: (text) => {
+			if (closed || cancellation?.cause) throw new Error("This subagent is stopping; nothing was sent");
+			interruptText = interruptText === undefined ? text : `${interruptText}\n\n${text}`;
+			wakeForInterrupt?.();
+		},
+	};
 	const cleanupGraceMs = options.cleanupGraceMs ?? DEFAULT_CLEANUP_GRACE_MS;
 	if (!Number.isFinite(cleanupGraceMs) || cleanupGraceMs < 0)
 		throw new Error("cleanupGraceMs must be finite and non-negative");
@@ -1038,7 +1057,7 @@ export async function collectSdkTask(
 		cancellation.attachSession(session);
 		unsubscribe = session.subscribe(handleEvent);
 		try {
-			request.observer?.attachSession?.(session);
+			request.observer?.attachSession?.(session, control);
 		} catch (error: unknown) {
 			observerError ??= error;
 		}
@@ -1048,29 +1067,55 @@ export async function collectSdkTask(
 		} else {
 			promptStartedAt = now();
 			try {
-				const prompt = Promise.resolve().then(() =>
-					session.prompt(`Task: ${request.task}`, {
-						preflightResult: (disposition) => {
-							if (disposition !== "started") {
-								throw new Error(`Subagent prompt was ${disposition}; expected started`);
-							}
-							// SDK abort only affects existing work. Preparation (auth/compaction) can
-							// finish later, even after we returned a failure with pending settlement.
-							// Pi calls this synchronously before starting the accepted agent run.
-							if (cancellation?.cause) throw new Error("Subagent cancelled during prompt preparation");
-						},
-					}),
-				);
-				const outcome = await Promise.race([
-					prompt.then(() => "done" as const),
-					cancellation.cancellation.then(() => "cancelled" as const),
-				]);
-				if (outcome === "cancelled" && !(await settlesWithin(prompt, cleanupGraceMs))) {
-					pendingPrompt = prompt;
-				} else {
-					await prompt;
-					const cause = cancellation.cause;
-					if (outcome === "cancelled" && cause !== undefined && cause !== "aborted") await requestStatusReport(cause);
+				const cancelled = cancellation.cancellation.then(() => "cancelled" as const);
+				let text = `Task: ${request.task}`;
+				// One prompt per pass: the task first, then each message an operator interrupts the child with.
+				for (;;) {
+					const prompt = Promise.resolve().then(() =>
+						session.prompt(text, {
+							preflightResult: (disposition) => {
+								if (disposition !== "started") {
+									throw new Error(`Subagent prompt was ${disposition}; expected started`);
+								}
+								// SDK abort only affects existing work. Preparation (auth/compaction) can
+								// finish later, even after we returned a failure with pending settlement.
+								// Pi calls this synchronously before starting the accepted agent run.
+								if (cancellation?.cause) throw new Error("Subagent cancelled during prompt preparation");
+							},
+						}),
+					);
+					const interrupted = new Promise<"interrupted">((resolve) => {
+						wakeForInterrupt = () => resolve("interrupted");
+						if (interruptText !== undefined) resolve("interrupted");
+					});
+					let outcome = await Promise.race([prompt.then(() => "done" as const), cancelled, interrupted]);
+					if (outcome === "interrupted") {
+						appendTrace("interrupted by the user");
+						// The turn must have stopped before the session takes the operator's message. A turn that
+						// will not stop leaves the run to its stall limit.
+						const stopped = Promise.all([
+							prompt.catch(() => undefined),
+							Promise.resolve()
+								.then(() => session.abort())
+								.catch((error: unknown) => diagnose(`interrupt abort: ${errorText(error)}`)),
+						]);
+						outcome = await Promise.race([stopped.then(() => "done" as const), cancelled]);
+					} else if (outcome === "done") await prompt;
+					if (outcome === "done" && interruptText !== undefined) {
+						// Also reached when the turn ended by itself just as the message arrived: it is still delivered.
+						text = interruptText;
+						interruptText = undefined;
+						continue;
+					}
+					if (outcome === "cancelled") {
+						if (!(await settlesWithin(prompt, cleanupGraceMs))) pendingPrompt = prompt;
+						else {
+							await prompt;
+							const cause = cancellation.cause;
+							if (cause !== undefined && cause !== "aborted") await requestStatusReport(cause);
+						}
+					}
+					break;
 				}
 			} finally {
 				flushStreamingUpdate();

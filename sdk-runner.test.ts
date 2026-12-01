@@ -30,6 +30,7 @@ import {
 	validateChildCwd,
 	type AgentSessionEvent,
 	type SessionLike,
+	type SdkRunControl,
 	type SdkTaskRequest,
 	type SdkTaskResult,
 	type SdkTaskUpdate,
@@ -950,6 +951,56 @@ test("aborts once at the deadline and returns the child's status report as a tim
 	assert.equal(result.stopReason, "timeout");
 	assert.equal(result.exitCode, 1);
 	assert.equal(session.disposeCalls, 0);
+});
+
+test("an operator interrupt aborts the current turn, delivers the message and lets the run finish", async () => {
+	const session = interruptibleSession((s) => replyWith(s, "switched to the mock clock"));
+	const traces: string[] = [];
+	let control!: SdkRunControl;
+	const pending = collectSdkTask(
+		request({
+			observer: {
+				observeEvent: () => {},
+				appendOutput: () => {},
+				appendTrace: (entry) => traces.push(entry),
+				attachSession: (_session, attached) => (control = attached),
+			},
+		}),
+		session,
+	);
+	await new Promise((resolve) => setTimeout(resolve, 5));
+	control.interrupt("stop waiting");
+	control.interrupt("use the mock clock");
+	const result = await pending;
+
+	assert.deepEqual(session.promptCalls, ["Task: say hi", "stop waiting\n\nuse the mock clock"]);
+	assert.equal(session.abortCalls, 1);
+	assert.ok(traces.includes("interrupted by the user"));
+	assert.equal(result.exitCode, 0);
+	assert.equal(result.aborted, false);
+	assert.deepEqual(result.messages.at(-1)?.content, [{ type: "text", text: "switched to the mock clock" }]);
+	assert.throws(() => control.interrupt("too late"), /stopping/);
+});
+
+test("an interrupt that arrives as the turn ends by itself is still delivered", async () => {
+	const session = new FakeSession();
+	let control!: SdkRunControl;
+	session.promptImpl = async (text) => {
+		if (text.startsWith("Task:")) control.interrupt("one more thing");
+	};
+	const result = await collectSdkTask(
+		request({
+			observer: {
+				observeEvent: () => {},
+				appendOutput: () => {},
+				attachSession: (_session, attached) => (control = attached),
+			},
+		}),
+		session,
+	);
+
+	assert.deepEqual(session.promptCalls, ["Task: say hi", "one more thing"]);
+	assert.equal(result.exitCode, 0);
 });
 
 test("interrupts a child that emits nothing for the stall limit and asks for a report", async () => {

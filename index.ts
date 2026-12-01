@@ -343,16 +343,26 @@ export default function (pi: ExtensionAPI, sdkServices = createLazySdkRunnerServ
 			const requestedId = args.trim();
 			const now = Date.now();
 			try {
-				const [verb, cancelId, ...rest] = requestedId.split(/\s+/);
+				const [verb, targetId, ...rest] = requestedId.split(/\s+/);
 				if (verb === "cancel") {
-					if (!cancelId || rest.length > 0) throw new Error("Usage: /agents cancel <run-id>");
-					const run = runRegistry.get(cancelId);
+					if (!targetId || rest.length > 0) throw new Error("Usage: /agents cancel <run-id>");
+					const run = runRegistry.get(targetId);
 					runRegistry.cancel(run.runId);
 					ctx.ui.notify(`Cancelling subagent ${run.runId.slice(0, 8)}; the rest of its batch keeps running.`, "info");
 					return;
 				}
+				if (verb === "interrupt") {
+					const message = rest.join(" ");
+					if (!targetId || !message) throw new Error("Usage: /agents interrupt <run-id> <message>");
+					const run = runRegistry.get(targetId);
+					if (!run.interrupt) throw new Error("This subagent has no session yet; try again in a moment");
+					run.interrupt(message);
+					ctx.ui.notify(`Interrupting subagent ${run.runId.slice(0, 8)} with your message.`, "info");
+					return;
+				}
 				if (requestedId) {
-					if (/\s/.test(requestedId)) throw new Error("Usage: /agents [run-id] | /agents cancel <run-id>");
+					if (/\s/.test(requestedId))
+						throw new Error("Usage: /agents [run-id] | /agents cancel <run-id> | /agents interrupt <run-id> <message>");
 					const run = runRegistry.get(requestedId);
 					if (ctx.mode === "tui") await openThread(ctx, run.runId);
 					else ctx.ui.notify(formatRunDetails(run, now).join("\n"), "info");

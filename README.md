@@ -57,12 +57,13 @@ Use an opus subagent to identify the authentication entry points. Do not change 
 Run two sonnet subagents in parallel: one inspect authentication, one inspect session storage.
 ```
 
-| Entry point               | Purpose                                                                     |
-| ------------------------- | --------------------------------------------------------------------------- |
-| `load_subagents` tool     | The only tool loaded at startup; turns on the `subagent` tool when needed   |
-| `subagent` tool           | Run one subagent or a parallel batch on a chosen model, or resume one by id |
-| `/agents [run-id-prefix]` | Open a running subagent's thread to watch, steer or cancel it               |
-| `/agents cancel <run-id>` | Cancel one running subagent; the rest of its batch keeps running            |
+| Entry point                            | Purpose                                                                     |
+| -------------------------------------- | --------------------------------------------------------------------------- |
+| `load_subagents` tool                  | The only tool loaded at startup; turns on the `subagent` tool when needed   |
+| `subagent` tool                        | Run one subagent or a parallel batch on a chosen model, or resume one by id |
+| `/agents [run-id-prefix]`              | Open a running subagent's thread to watch, steer or cancel it               |
+| `/agents cancel <run-id>`              | Cancel one running subagent; the rest of its batch keeps running            |
+| `/agents interrupt <run-id> <message>` | Abort a subagent's current turn and send it the message instead             |
 
 Calling `load_subagents` also returns the enabled models, so the main agent knows what
 it can name. When a session is resumed, the `subagent` tool comes back only if the
@@ -78,19 +79,24 @@ running it opens that one; with several it lists them first. The thread covers t
 one and shows what the subagent sees and does: its task, thinking, replies, tool calls
 with their arguments, and tool output as it arrives.
 
-| Key                 | Action                                                     |
-| ------------------- | ---------------------------------------------------------- |
-| Type, then `Enter`  | Send a steering message to this subagent                   |
-| `PgUp` / `PgDn`     | Scroll back; scrolling to the end follows new output again |
-| `Tab` / `Shift+Tab` | Switch to the next or previous running subagent            |
-| `Ctrl+O`            | Expand or collapse tool output                             |
-| `Ctrl+X`, twice     | Cancel this subagent only                                  |
-| `Esc`               | Return to the main thread; the subagent keeps running      |
+| Key                    | Action                                                               |
+| ---------------------- | -------------------------------------------------------------------- |
+| Type, then `Enter`     | Send a steering message to this subagent                             |
+| Type, then `Alt+Enter` | Interrupt: abort what the subagent is doing now and send the message |
+| `PgUp` / `PgDn`        | Scroll back; scrolling to the end follows new output again           |
+| `Tab` / `Shift+Tab`    | Switch to the next or previous running subagent                      |
+| `Ctrl+O`               | Expand or collapse tool output                                       |
+| `Ctrl+X`, twice        | Cancel this subagent only                                            |
+| `Esc`                  | Return to the main thread; the subagent keeps running                |
 
-A steering message is delivered when the subagent's current tool calls finish, before
-its next model request. It does not interrupt a tool call that is already running; to
-stop one, cancel the subagent. The main agent is not told that you steered a subagent,
-and it sees a cancelled one as failed with "Cancelled by the user."
+A steering message (`Enter`) is delivered when the subagent's current tool calls finish,
+before its next model request, so it cannot get past a tool call that hangs. An
+interrupt (`Alt+Enter`) aborts the current turn, including a running tool call, and
+sends your message as the subagent's next prompt. The run continues under the same
+limits and still returns its result to the main agent.
+
+The main agent is not told that you steered or interrupted a subagent, and it sees a
+cancelled one as failed with "Cancelled by the user."
 
 Outside the TUI, `/agents` prints the run list, and `/agents <run-id>` prints a run's
 status and its recent output and tool calls.

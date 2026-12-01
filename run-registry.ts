@@ -1,6 +1,6 @@
 import { randomUUID } from "node:crypto";
 import type { ThinkingLevel } from "./models.ts";
-import type { SessionLike } from "./sdk-runner-core.ts";
+import type { SdkRunControl, SessionLike } from "./sdk-runner-core.ts";
 
 export const RUN_TAIL_MAX_BYTES = 32 * 1024;
 export const RUN_TAIL_MAX_LINES = 200;
@@ -44,13 +44,15 @@ export interface RunSnapshot extends RunRecord {
 	tail: string;
 	/** The live child session, once setup has produced it. */
 	session?: SessionLike;
+	/** Abort the child's current turn and prompt it with this message instead. Throws once the run is stopping. */
+	interrupt?: SdkRunControl["interrupt"];
 }
 
 export interface ActiveRunHandle {
 	readonly runId: string;
 	/** Aborts when this run is cancelled on its own. */
 	readonly signal: AbortSignal;
-	attachSession(session: SessionLike): void;
+	attachSession(session: SessionLike, control?: SdkRunControl): void;
 	observeEvent(update: RunEventUpdate): void;
 	appendOutput(delta: string): void;
 	appendTrace(entry: string): void;
@@ -69,6 +71,7 @@ interface OwnedRun {
 	tail: string;
 	finished: boolean;
 	session?: SessionLike;
+	control?: SdkRunControl;
 	abort: AbortController;
 }
 
@@ -155,8 +158,9 @@ export class ActiveRunRegistry {
 		return {
 			runId,
 			signal: owned.abort.signal,
-			attachSession: (session) => {
+			attachSession: (session, control) => {
 				owned.session = session;
+				owned.control = control;
 			},
 			observeEvent: (update) => {
 				if (owned.finished) return;
@@ -225,6 +229,7 @@ export class ActiveRunRegistry {
 			status: "active",
 			tail: owned.tail,
 			...(owned.session === undefined ? {} : { session: owned.session }),
+			...(owned.control === undefined ? {} : { interrupt: owned.control.interrupt }),
 		};
 	}
 
@@ -232,6 +237,7 @@ export class ActiveRunRegistry {
 		if (owned.finished) return;
 		owned.finished = true;
 		owned.session = undefined;
+		owned.control = undefined;
 		this.owned.delete(owned.snapshot.runId);
 	}
 }

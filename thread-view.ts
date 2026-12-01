@@ -45,7 +45,8 @@ export interface ThreadViewOptions {
 	now?: () => number;
 }
 
-const HINTS = "enter steer · pgup/pgdn scroll · tab next · ctrl+o tool output · ctrl+x cancel · esc back";
+const HINTS =
+	"enter steer · alt+enter interrupt and send · pgup/pgdn scroll · tab next · ctrl+o tools · ctrl+x cancel · esc back";
 const MIN_ROWS = 8;
 
 export function formatDuration(milliseconds: number): string {
@@ -130,6 +131,7 @@ export class ThreadView implements Component, Focusable {
 		this.#notice = "";
 		if (matchesKey(data, "escape")) return this.#options.close();
 		if (cancelKey) this.#cancel();
+		else if (matchesKey(data, "alt+enter")) this.#interrupt();
 		else if (matchesKey(data, "pageUp")) this.#scroll(-Math.max(1, this.#bodyHeight - 2));
 		else if (matchesKey(data, "pageDown")) this.#scroll(Math.max(1, this.#bodyHeight - 2));
 		else if (matchesKey(data, "tab")) this.#cycle(1);
@@ -347,6 +349,22 @@ export class ThreadView implements Component, Focusable {
 			try {
 				this.#options.cancel(this.#runId);
 				this.#notice = "Cancelling; the rest of the batch keeps running.";
+			} catch (error: unknown) {
+				this.#notice = error instanceof Error ? error.message : String(error);
+			}
+		}
+	}
+
+	/** Stop what the subagent is doing right now and give it the typed message instead. */
+	#interrupt(): void {
+		const message = this.#input.getValue().trim();
+		if (!message) this.#notice = "Type the message to interrupt this subagent with first.";
+		else if (!this.#run?.interrupt) this.#notice = "Not sent: this subagent is not running.";
+		else {
+			try {
+				this.#run.interrupt(message);
+				this.#input.setValue("");
+				this.#notice = "Interrupting the current turn; your message is sent as soon as it has stopped.";
 			} catch (error: unknown) {
 				this.#notice = error instanceof Error ? error.message : String(error);
 			}

@@ -54,8 +54,9 @@ function startRun(registry: ActiveRunRegistry, task: string) {
 	const session = new ChildSession();
 	session.messages.push({ role: "user", content: `Task: ${task}` });
 	const run = registry.start({ model: "test/luna", task, timeoutSeconds: 3300 });
-	run.attachSession(session);
-	return { run, session };
+	const interrupts: string[] = [];
+	run.attachSession(session, { interrupt: (text) => void interrupts.push(text) });
+	return { run, session, interrupts };
 }
 
 test("shows a running child's thread as it happens: thinking, tool commands and their output", () => {
@@ -131,6 +132,13 @@ test("typed text steers the child, ctrl+x twice cancels only it, and escape retu
 	view.handleInput("\r");
 	assert.deepEqual(first.session.steered, ["use the mock clock"]);
 	assert.match(screen(), /too late.*Not sent/s, "an unsent message stays in the input");
+
+	// alt+enter does not wait for the running tool call: it replaces the current turn with the message.
+	view.handleInput("\x1b\r");
+	assert.deepEqual(first.interrupts, ["too late"]);
+	assert.match(screen(), /Interrupting/);
+	view.handleInput("\x1b\r");
+	assert.deepEqual(first.interrupts, ["too late"], "nothing is sent without a message");
 
 	view.handleInput(CTRL_X);
 	assert.equal(first.run.signal.aborted, false);
