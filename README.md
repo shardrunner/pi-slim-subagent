@@ -142,7 +142,7 @@ Cancellation is **cooperative**. At timeout or parent abort, the extension reque
 
 This does not kill an uncooperative provider, shell descendant, or blocked event loop. Restart Pi if work never settles, inspect remaining OS processes, and verify the working tree before retrying. Reloading an extension is not a substitute for terminating old work. Use process/container isolation if hard termination is required.
 
-Truncated fresh output is intentionally not saved as a full transcript. Ask for a narrower follow-up or have the agent write an explicitly requested artifact. Persistent continuations retain SDK session transcripts.
+A truncated final handoff is saved in full to a temp file named in the output; the rest of a fresh child's transcript is not saved. Persistent continuations retain SDK session transcripts.
 
 ## Guided implement/review workflow
 
@@ -167,6 +167,7 @@ Read [SECURITY.md](SECURITY.md) before using agents on sensitive repositories.
 - Tool traces record lifecycle metadata, not arguments/results or private reasoning. Assistant text and task previews can still contain secrets.
 - Run snapshots/tails live only in the owning extension instance's memory; normal completion removes them. There are no registry files, heartbeat timers, or stale-owner checks. Reloaded instances cannot inspect retired instances' runs.
 - Continuation transcripts live under `<agent-dir>/subagent-continuations/<parent-id-hash>/`. Parent session details retain continuation locators. Child transcripts may include full tool payloads and model reasoning.
+- Over-budget final handoffs are written to `<tmpdir>/pi-subagent-handoff-*/handoff.md` (directory `0700`, file `0600`). They hold assistant text only and are not deleted automatically.
 - Continuation directories are private (`0700`). There is no automatic deletion policy for continuation transcripts.
 
 ### Recovery
