@@ -9,7 +9,6 @@
  */
 
 import { lstatSync } from "node:fs";
-import * as path from "node:path";
 import type { AgentToolResult } from "@earendil-works/pi-agent-core";
 import { StringEnum } from "@earendil-works/pi-ai";
 import {
@@ -433,7 +432,7 @@ export default function (pi: ExtensionAPI, sdkServices = createLazySdkRunnerServ
 		exposure: "model-only",
 		label: "Load Subagents",
 		description:
-			"Enable subagent delegation for this session: single fresh dispatches plus advanced parallel, continuation, project-local, and override modes. Call when delegating work to a specialized subagent.",
+			"Enable subagent delegation (single, parallel, continuation) for this session. Call before delegating work to a subagent.",
 		promptSnippet: "Subagents available on demand: call load_subagents to enable delegation.",
 		parameters: Type.Object({}),
 		async execute() {
@@ -525,13 +524,10 @@ export default function (pi: ExtensionAPI, sdkServices = createLazySdkRunnerServ
 		exposure: "model-only",
 		label: "Subagent Advanced",
 		description: [
-			"Delegate tasks to specialized subagents. Dispatches are fresh by default; only an explicit top-level single-mode continuation (create or resume) reuses context.",
-			"Modes: single (agent + task), parallel (tasks array).",
-			"Set thinkingLevel per dispatch; parallel items may override the top-level default.",
-			`Default agent scope is "user" (from ${path.join(getAgentDir(), "agents")}).`,
-			`To enable project-local agents in ${CONFIG_DIR_NAME}/agents, set agentScope: "both" (or "project").`,
-			`Each final handoff is capped at ${FINAL_HANDOFF_MAX_LINES} lines or ${FINAL_HANDOFF_MAX_BYTES} bytes; combined parallel output is capped at ${COMBINED_HANDOFF_MAX_LINES} lines or ${COMBINED_HANDOFF_MAX_BYTES} bytes, split evenly across tasks, so larger batches leave less output per task.`,
-			"Omit cwd, thinkingLevel, timeoutSeconds, and agentScope when their defaults are intended.",
+			"Delegate tasks to subagents: single (agent + task) or parallel (tasks).",
+			"Dispatches are fresh unless a single-mode continuation is created or resumed.",
+			`Each final handoff is capped at ${FINAL_HANDOFF_MAX_LINES} lines or ${FINAL_HANDOFF_MAX_BYTES} bytes; a parallel batch shares ${COMBINED_HANDOFF_MAX_LINES} lines or ${COMBINED_HANDOFF_MAX_BYTES} bytes evenly, so larger batches leave less per task.`,
+			"Omit optional parameters to use their defaults.",
 		].join(" "),
 		parameters: SubagentParams,
 
