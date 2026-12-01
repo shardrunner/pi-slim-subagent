@@ -15,6 +15,7 @@ import { Type } from "typebox";
 import { formatModelList, resolveChildModel, type ChildModel } from "./models.ts";
 import { createLazySdkRunnerServices } from "./sdk-runner.ts";
 import {
+	describeModelMismatch,
 	formatResultStatus,
 	getCurrentOutput,
 	isFailedResult,
@@ -188,7 +189,8 @@ export const ThinkingLevelParam = Type.Optional(
 
 const ModelParam = Type.Optional(
 	Type.String({
-		description: 'Model for a new subagent: a name that identifies one enabled model, such as "opus".',
+		description:
+			'Model for a new subagent: a name that identifies one enabled model, such as "opus". Default: your own model.',
 	}),
 );
 
@@ -212,7 +214,7 @@ export const SubagentParams = Type.Object({
 	task: Type.Optional(Type.String({ description: "Task to delegate (for single mode)" })),
 	resume: ResumeParam,
 	tasks: Type.Optional(
-		Type.Array(TaskItem, { description: "Array of {model or resume, task} for parallel execution" }),
+		Type.Array(TaskItem, { description: "Array of {task, model or resume} for parallel execution" }),
 	),
 	thinkingLevel: ThinkingLevelParam,
 	timeoutSeconds: TimeoutSeconds,
@@ -254,6 +256,7 @@ export default function (pi: ExtensionAPI, sdkServices = createLazySdkRunnerServ
 	const prepare = (
 		items: readonly DispatchItem[],
 		models: readonly ChildModel[],
+		currentModel: ChildModel | undefined,
 		validateCwd: (requestedCwd?: string) => string,
 	): PreparedItem[] => {
 		const fresh = items.map((item) => {
@@ -265,8 +268,9 @@ export default function (pi: ExtensionAPI, sdkServices = createLazySdkRunnerServ
 				}
 				return undefined;
 			}
-			if (!item.model) throw new Error("Provide model for a new subagent, or resume for an earlier one");
-			return { model: resolveChildModel(item.model, models), cwd: validateCwd(item.cwd) };
+			const model = item.model ? resolveChildModel(item.model, models) : currentModel;
+			if (model === undefined) throw new Error("The parent has no current model; provide model");
+			return { model, cwd: validateCwd(item.cwd) };
 		});
 		const prepared: PreparedItem[] = [];
 		try {
@@ -393,7 +397,7 @@ export default function (pi: ExtensionAPI, sdkServices = createLazySdkRunnerServ
 		exposure: "model-only",
 		label: "Subagent",
 		description: [
-			"Delegate tasks to subagents: single (model + task) or parallel (tasks).",
+			"Delegate tasks to subagents: single (task) or parallel (tasks).",
 			SUBAGENT_DISPATCH_GUIDANCE,
 			"Each result carries a subagent id; pass it as resume (in place of model) with a new task to continue that subagent with its context, within an hour of its last use.",
 			`A final handoff over ${FINAL_HANDOFF_MAX_LINES} lines or ${FINAL_HANDOFF_MAX_BYTES} bytes, or the largest ones in a parallel batch over ${COMBINED_HANDOFF_MAX_LINES} lines or ${COMBINED_HANDOFF_MAX_BYTES} bytes, is truncated, with the full text saved to a file named in the output.`,
@@ -418,7 +422,7 @@ export default function (pi: ExtensionAPI, sdkServices = createLazySdkRunnerServ
 
 			if ("chain" in params) throw new Error("Chain mode is no longer supported");
 			const hasTasks = (params.tasks?.length ?? 0) > 0;
-			const hasSingle = Boolean((params.model || params.resume) && params.task);
+			const hasSingle = Boolean(params.task);
 			if (Number(hasTasks) + Number(hasSingle) !== 1) {
 				throw new Error("Provide exactly one subagent mode: single or parallel");
 			}
@@ -434,10 +438,17 @@ export default function (pi: ExtensionAPI, sdkServices = createLazySdkRunnerServ
 					...(elapsedMs === undefined ? {} : { elapsedMs }),
 				});
 			const context = { defaultCwd, sdkServices, runRegistry, signal };
+			// Shown to the user only: the parent cannot act on a provider or model substitution.
+			const warnOnModelMismatch = (results: readonly SingleResult[]): void => {
+				if (!ctx.hasUI) return;
+				for (const mismatch of new Set(results.map(describeModelMismatch))) {
+					if (mismatch !== undefined) ctx.ui.notify(mismatch, "warning");
+				}
+			};
 			const startedAt = performance.now();
 
 			if (params.tasks && params.tasks.length > 0) {
-				const tasks = prepare(params.tasks, enabledModels(ctx), validateRequestedCwd);
+				const tasks = prepare(params.tasks, enabledModels(ctx), ctx.model, validateRequestedCwd);
 				// Every child event redraws the whole batch, so sanitize each finished row only once.
 				const finishedRows = new WeakMap<SingleResult, SubagentResultDetails>();
 				const progressRow = (result: SingleResult): SubagentResultDetails => {
@@ -468,6 +479,7 @@ export default function (pi: ExtensionAPI, sdkServices = createLazySdkRunnerServ
 						: undefined,
 				});
 				settleResumes(results, tasks);
+				warnOnModelMismatch(results);
 				return {
 					content: [{ type: "text", text: formatParallelHandoff(results) }],
 					isError: results.some(isFailedResult),
@@ -476,7 +488,12 @@ export default function (pi: ExtensionAPI, sdkServices = createLazySdkRunnerServ
 				};
 			}
 
-			const [single] = prepare([{ ...params, task: params.task! }], enabledModels(ctx), validateRequestedCwd);
+			const [single] = prepare(
+				[{ ...params, task: params.task! }],
+				enabledModels(ctx),
+				ctx.model,
+				validateRequestedCwd,
+			);
 			const result = await runSingleAgent(
 				context,
 				{ ...single, timeoutSeconds: selectTimeoutSeconds(undefined, single.timeoutSeconds) },
@@ -494,6 +511,7 @@ export default function (pi: ExtensionAPI, sdkServices = createLazySdkRunnerServ
 					: undefined,
 			);
 			settleResumes([result], [single]);
+			warnOnModelMismatch([result]);
 			return {
 				content: [{ type: "text", text: finalHandoffText(result) }],
 				isError: isFailedResult(result),
@@ -504,7 +522,7 @@ export default function (pi: ExtensionAPI, sdkServices = createLazySdkRunnerServ
 
 		renderCall(args, theme, _context) {
 			const target = (item: { model?: string; resume?: string }): string =>
-				item.model || (item.resume ? `resume ${item.resume}` : "…");
+				item.model || (item.resume ? `resume ${item.resume}` : "current model");
 			if (args.tasks && args.tasks.length > 0) {
 				let text =
 					theme.fg("toolTitle", theme.bold("subagent ")) + theme.fg("accent", `parallel (${args.tasks.length} tasks)`);

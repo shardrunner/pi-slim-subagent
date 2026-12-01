@@ -12,6 +12,7 @@ import {
 	selectThinkingLevel,
 	selectTimeoutSeconds,
 	type SingleResult,
+	describeModelMismatch,
 } from "./sdk-orchestration-core.ts";
 import type { ChildModel } from "./models.ts";
 import { isForbiddenPiJsonModeArgv } from "./sdk-smoke.ts";
@@ -2003,3 +2004,13 @@ function runParallel(...args: Parameters<typeof corerunParallel>): ReturnType<ty
 	args[0] = { ...args[0], scheduler: args[0].scheduler ?? new RunScheduler(4) };
 	return corerunParallel(...args);
 }
+
+test("reports a child that answered on a different model than requested", () => {
+	const base = { requestedModel: "claude-code/claude-haiku-5-5" } as SingleResult;
+	assert.equal(describeModelMismatch(base), undefined);
+	assert.equal(describeModelMismatch({ ...base, provider: "claude-code", model: "claude-haiku-5-5" }), undefined);
+	assert.equal(
+		describeModelMismatch({ ...base, provider: "anthropic", model: "claude-haiku-5-5" }),
+		"Subagent requested claude-code/claude-haiku-5-5 but ran on anthropic/claude-haiku-5-5.",
+	);
+});

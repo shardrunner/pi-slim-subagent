@@ -102,10 +102,12 @@ Every result carries a subagent id: a single dispatch ends with `[Subagent id: 3
 
 There are no agent definition files. A subagent is a plain Pi session on the model you name, with Pi's default tools, your context files, and one added line telling it that it runs as a subagent. Anything role-specific belongs in the task, or in a file the task points to.
 
-- `model` is matched against `enabledModels` in your Pi settings. A short name is enough when it identifies exactly one enabled model: with `anthropic/claude-opus-5-5` enabled, `opus` selects it. Keep one model per family enabled and the short names follow whatever version you configure.
+- `model` is optional. Omitted, the subagent runs on the parent's current model.
+- A given `model` is matched against `enabledModels` in your Pi settings. A short name is enough when it identifies exactly one enabled model: with `anthropic/claude-opus-5-5` enabled, `opus` selects it. Keep one model per family enabled and the short names follow whatever version you configure.
 - An exact `provider/id` or model id always wins. A name that matches several enabled models, or none, is rejected with the candidates before anything runs.
 - Without `enabledModels`, any model available in Pi can be named, and `load_subagents` does not list them.
 - `thinkingLevel` is optional. Omitted, the child uses the model's level from `modelThinkingLevels` in Pi settings, then Pi's default.
+- If a subagent answers on a different provider or model than the one dispatched, a warning is shown to you in the UI. It is not sent to the parent model.
 - `load_subagents` returns the enabled models, so the parent knows what it can name.
 
 ## Limits and cancellation

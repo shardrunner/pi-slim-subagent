@@ -300,7 +300,14 @@ test(
 				}),
 				/still running/,
 			);
-			await assert.rejects(invoke("subagent", { tasks: [{ task: "x" }] }), /Provide model/);
+			// Without a model, a subagent runs on the parent's current model.
+			faux.setResponses([fauxAssistantMessage("default model result")]);
+			const defaulted = await tools
+				.get("subagent")!
+				.execute("call", { task: "x" }, undefined, undefined, { ...ctx, model: faux.getModel() } as never);
+			assert.match(JSON.stringify(defaulted.content), /default model result/);
+			assert.equal((defaulted.details as any).results[0].requestedModel, "offline/faux");
+			await assert.rejects(invoke("subagent", { tasks: [{ task: "x" }] }), /no current model/);
 			await assert.rejects(
 				invoke("subagent", { resume: id, tasks: [{ model: "faux", task: "x" }] }),
 				/put resume on the task/,

@@ -36,6 +36,8 @@ export interface SingleResult {
 	trace?: string[];
 	stderr: string;
 	usage: SdkTaskResult["usage"];
+	/** Provider and model id the child last answered on, as reported by its assistant messages. */
+	provider?: string;
 	model?: string;
 	stopReason?: string;
 	errorMessage?: string;
@@ -204,6 +206,7 @@ function adaptSdkResult(
 		trace: [...(result.trace ?? [])],
 		stderr: result.errorMessage ?? "",
 		usage: result.usage,
+		provider: result.provider,
 		model: result.model,
 		stopReason: result.stopReason,
 		errorMessage: result.errorMessage,
@@ -397,4 +400,14 @@ export function formatTimingFooter(timing: SdkTiming): string {
 	const parts = [`total:${formatSeconds(timing.totalMs)}`];
 	if (timing.firstTextDeltaMs !== undefined) parts.push(`ttft:${formatSeconds(timing.firstTextDeltaMs)}`);
 	return parts.join(" ");
+}
+
+/** A user-facing note when a child answered on another model than the one it was dispatched on. */
+export function describeModelMismatch(
+	result: Pick<SingleResult, "requestedModel" | "provider" | "model">,
+): string | undefined {
+	if (result.provider === undefined || result.model === undefined) return undefined;
+	const actual = `${result.provider}/${result.model}`;
+	if (actual === result.requestedModel) return undefined;
+	return `Subagent requested ${result.requestedModel} but ran on ${actual}.`;
 }
