@@ -6,13 +6,12 @@
  * passing that id as `resume` prompts the same session again while it is still held in memory.
  */
 
-import { StringEnum } from "@earendil-works/pi-ai";
 import { CONFIG_DIR_NAME, type ExtensionAPI, type ExtensionContext } from "@earendil-works/pi-coding-agent";
 import { Text } from "@earendil-works/pi-tui";
 import { renderDispatchResult } from "./renderers.ts";
 import { boundWithSpill, formatParallelHandoff, getHandoffText } from "./handoffs.ts";
 import { Type } from "typebox";
-import { formatModelList, resolveChildModel, type ChildModel } from "./models.ts";
+import { formatModelList, resolveChildModel, type ChildModel, type ThinkingLevel } from "./models.ts";
 import { createLazySdkRunnerServices } from "./sdk-runner.ts";
 import {
 	formatResultStatus,
@@ -150,7 +149,9 @@ export const TimeoutSeconds = Type.Optional(
 );
 
 export const ThinkingLevelParam = Type.Optional(
-	StringEnum(["off", "minimal", "low", "medium", "high", "xhigh", "max"] as const, {
+	Type.Unsafe<ThinkingLevel>({
+		type: "string",
+		enum: ["off", "minimal", "low", "medium", "high", "xhigh", "max"],
 		description:
 			"Reasoning level for this task, or the default for new parallel items. Default: the model's level in pi settings.",
 	}),
