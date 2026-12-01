@@ -16,8 +16,11 @@ export function formatModelList(models: readonly ChildModel[]): string {
 	return models.length > 10 ? `${shown}, and ${models.length - 10} more` : shown;
 }
 
-/** Resolve a name such as "opus" to the one enabled model it identifies. */
-export function resolveChildModel(name: string, models: readonly ChildModel[]): ChildModel {
+/**
+ * Resolve a name such as "opus" to the one candidate model it identifies. `enabled` says whether the
+ * candidates are pi's enabledModels or, with none configured, every available model.
+ */
+export function resolveChildModel(name: string, models: readonly ChildModel[], enabled = true): ChildModel {
 	const wanted = name.trim().toLowerCase();
 	const references = models.map((model) => modelReference(model).toLowerCase());
 	// Most specific first: provider/id, then a bare id, then any part of the reference.
@@ -28,8 +31,14 @@ export function resolveChildModel(name: string, models: readonly ChildModel[]): 
 	];
 	const matches = tiers.find((tier) => tier.length > 0) ?? [];
 	if (matches.length === 1) return matches[0];
-	if (matches.length === 0) throw new Error(`Unknown model "${name}". Enabled models: ${formatModelList(models)}.`);
+	if (matches.length === 0) {
+		throw new Error(
+			enabled
+				? `Unknown model "${name}". Enabled models: ${formatModelList(models)}.`
+				: `Unknown model "${name}". No enabledModels are set in pi settings; name an available model as provider/id, such as ${formatModelList(models)}.`,
+		);
+	}
 	throw new Error(
-		`Model "${name}" matches several enabled models: ${formatModelList(matches)}. Use a more specific name.`,
+		`Model "${name}" matches several ${enabled ? "enabled" : "available"} models: ${formatModelList(matches)}. Use a more specific name.`,
 	);
 }

@@ -19,7 +19,12 @@ function spillHandoff(text: string): string {
 /** The untruncated text a result hands back to the parent. */
 export function getHandoffText(result: SingleResult): string {
 	const output = result.fullOutput ?? getCurrentOutput(result);
-	return (isFailedResult(result) ? result.errorMessage || output : output) || "(no output)";
+	if (!isFailedResult(result)) return output || "(no output)";
+	// A cleanup failure after the child replied must not replace what the child reported.
+	if (output && result.cleanupError !== undefined && result.errorMessage === result.cleanupError) {
+		return `${output}\n\n[Cleanup error: ${result.cleanupError}]`;
+	}
+	return result.errorMessage || output || "(no output)";
 }
 
 /** Tells the parent why a result may differ from the task it delegated. Nothing when the operator left the child alone. */
@@ -53,34 +58,40 @@ function sharedCap(sizes: readonly number[], budget: number): number {
 	return Number.MAX_SAFE_INTEGER;
 }
 
-/** Reserve every subagent's status, then shrink only the results that exceed the shared output budget. */
-export function formatParallelHandoff(results: readonly SingleResult[], spill: SpillHandoff = spillHandoff): string {
+/**
+ * One section per subagent, in task order, headed by its index, id and any failure. Only the results
+ * that exceed the shared output budget are shrunk. `transcripts` tells the parent where the ids' transcripts are.
+ */
+export function formatParallelHandoff(
+	results: readonly SingleResult[],
+	spill: SpillHandoff = spillHandoff,
+	transcripts?: string,
+): string {
 	if (results.length === 0) throw new Error("Parallel handoff requires at least one result");
-	const labels = results.map((r, i) => {
-		const model = boundText(r.requestedModel, { maxBytes: 256, maxLines: 1 });
+	const headers = results.map((r, i) => {
 		const id = r.resumeId === undefined ? "" : ` [id: ${r.resumeId}]`;
-		const status = isFailedResult(r)
-			? `failed (${boundText(formatResultStatus(r) ?? "failed", { maxBytes: 128, maxLines: 1 })})`
-			: "completed";
+		const status = formatResultStatus(r);
+		const failure = !isFailedResult(r)
+			? ""
+			: status === undefined || status === "failed"
+				? " failed"
+				: ` failed: ${boundText(status, { maxBytes: 128, maxLines: 1 })}`;
 		const note = interventionNote(r);
-		return `${i + 1}. ${model}${id}: ${status}${note === undefined ? "" : ` (${note})`}`;
+		return `### ${i + 1}${id}${failure}${note === undefined ? "" : ` (${note})`}\n\n`;
 	});
-	const summary = `Parallel: ${results.filter((r) => !isFailedResult(r)).length}/${results.length} succeeded\n${labels.join("\n")}\n\n`;
-	// Each output section adds a short index header and separators; all model names are above.
-	const overhead = results.map((_, i) => `### Result ${i + 1}\n\n\n\n`).join("");
+	const located = transcripts !== undefined && results.some((r) => r.resumeId !== undefined);
+	const summary = `Parallel: ${results.filter((r) => !isFailedResult(r)).length}/${results.length} succeeded${located ? `. Transcripts: ${transcripts}` : ""}\n\n`;
 	const outputs = results.map((r) => getHandoffText(r));
+	const overhead = summary + headers.join("") + "\n\n".repeat(results.length - 1);
 	const maxBytes = Math.max(
 		MIN_SHARE_BYTES,
 		Math.min(
 			FINAL_HANDOFF_MAX_BYTES,
 			sharedCap(
 				outputs.map((output) => Buffer.byteLength(output, "utf8")),
-				COMBINED_HANDOFF_MAX_BYTES - Buffer.byteLength(summary + overhead),
+				COMBINED_HANDOFF_MAX_BYTES - Buffer.byteLength(overhead),
 			),
 		),
 	);
-	return (
-		summary +
-		outputs.map((output, i) => `### Result ${i + 1}\n\n${boundWithSpill(output, maxBytes, spill)}`).join("\n\n")
-	);
+	return summary + outputs.map((output, i) => headers[i] + boundWithSpill(output, maxBytes, spill)).join("\n\n");
 }

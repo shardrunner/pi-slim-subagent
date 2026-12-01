@@ -80,7 +80,7 @@ The collector never disposes a child session; it returns it to the caller. Once 
 - **Check-out is exclusive.** A session is out of the store while it runs, so a second resume of the same id fails. All resumed ids in a call are checked out before anything runs; if one is rejected, the others are put back.
 - **Settled means resumable.** Failed, timed-out and aborted runs keep their session. A run whose prompt or abort does not settle within the cleanup grace period still returns its id, reserved as running; the session is stored when cleanup actually completes.
 - **Expiry is a timer.** A session is disposed one hour after its last use, matching a long prompt-cache lifetime, and all of them on `session_shutdown`. The instance belongs to one parent session, so ids never resolve across sessions.
-- **Nothing is persisted.** There is no transcript, record or lock on disk, and so nothing to validate or clean up. Filesystem effects of a child are never reverted.
+- **Resume is in memory only.** The transcript file is not used to restore a session, and there is no record or lock on disk to validate. Filesystem effects of a child are never reverted.
 
 ## Boundaries and observability
 

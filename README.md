@@ -25,7 +25,7 @@ sandbox.
   a short description, with no agent catalogue or loader step.
 - **Single and parallel runs**, with at most 4 subagents running at once across the
   whole Pi instance.
-- **Resume by id:** every result carries a subagent id, and a later task can continue
+- **Resume by id:** the result of a subagent that started carries its id, and a later task can continue
   that subagent with its context for up to an hour.
 - **Size-limited handoffs** so subagent output can't flood the main context. Text that
   is cut is saved in full to a file named in the output.
@@ -99,7 +99,7 @@ status and its recent output and tool calls.
 
 ### Tool call
 
-The `subagent` tool is always available to the main agent and takes one parameter, a
+The `subagent` tool is active by default and takes one parameter, a
 `tasks` list. One task runs a single subagent; several run in parallel.
 
 ```json
@@ -116,13 +116,14 @@ The `subagent` tool is always available to the main agent and takes one paramete
 ```
 
 Each task has a `task` and optionally a `model` and a `thinkingLevel`, or a `resume` id
-in their place. There are no call-wide defaults: a task without `model` runs on the main
+in their place. There are no call-wide defaults: a new task without `model` runs on the main
 session's current model.
 
 ### Resuming a subagent
 
 Every result whose subagent started carries a subagent id: a single run ends with
-`[Subagent id: 3fa9c1]`, and a parallel result lists one per task. Pass that id as
+`[Subagent id: 3fa9c1; transcript: <path>]`, and a parallel result heads each task's
+section with its id (`### 1 [id: 3fa9c1]`). Pass that id as
 `resume` in place of `model` to give the same subagent a follow-up task with its earlier
 context:
 
@@ -155,7 +156,9 @@ already have changed them.
 ## Configuration
 
 There are no agent definition files. A subagent is a plain Pi session on the model you
-name, with your context files and one added line telling it that it runs as a subagent.
+name, with your context files and a short added instruction: it runs as a subagent, only
+its final message is returned, and that message should lead with the answer and leave
+out the work log.
 Anything role-specific belongs in the task, or in a file the task points to.
 
 - **`model` is optional.** Left out, the subagent runs on the main session's current
@@ -225,7 +228,7 @@ tree before retrying. Use process or container isolation if you need hard termin
 - Active runs and resumable sessions are held in memory, and sessions are dropped an
   hour after their last use. Each subagent also writes its transcript, with full tool
   payloads and model reasoning, to `<tmpdir>/pi-subagent-transcripts-*/<id>.jsonl`
-  (directory `0700`), so the main agent can search it. The file is deleted with the
+  (directory `0700`), so the main agent can search it; each result names the path. The file is deleted with the
   session, and the directory when the Pi session ends; a Pi that is killed leaves it
   behind.
 - Handoffs that were cut are written to `<tmpdir>/pi-subagent-handoff-*/handoff.md`

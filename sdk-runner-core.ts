@@ -212,7 +212,7 @@ export function aggregateNestedUsage(usages: readonly UsageStats[]): NestedModel
 }
 
 export const SUBAGENT_CONTEXT_SYSTEM_PROMPT =
-	"You are running as a subagent. Only your final message is returned to the agent that delegated this task, and nobody can answer questions while you work.";
+	"You are running as a subagent. Only your final message is returned to the agent that delegated this task, and nobody can answer questions while you work. Lead that message with the answer. Unless the task asks for more, leave out the task recap and the log of your steps, and report only findings, file paths, verification results and open issues.";
 
 export function boundFinalHandoff(output: string): string {
 	return boundText(output, { maxBytes: FINAL_HANDOFF_MAX_BYTES });

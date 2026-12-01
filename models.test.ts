@@ -31,6 +31,12 @@ test("ambiguous and unknown names fail with the candidates", () => {
 	);
 	assert.throws(() => resolveChildModel("", enabled), /Unknown model ""/);
 	assert.throws(() => resolveChildModel("opus", []), /Enabled models: none\./);
+	// Without enabledModels the candidates are every available model, and the error says how to name one.
+	assert.throws(
+		() => resolveChildModel("haiku", enabled, false),
+		/Unknown model "haiku"\. No enabledModels are set in pi settings; name an available model as provider\/id, such as anthropic/,
+	);
+	assert.throws(() => resolveChildModel("sol", enabled, false), /matches several available models/);
 });
 
 test("an exact provider/id wins over another provider's id of the same spelling", () => {

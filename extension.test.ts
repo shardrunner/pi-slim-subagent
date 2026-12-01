@@ -3,7 +3,13 @@ import test from "node:test";
 import { existsSync, mkdtempSync, mkdirSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
-import { fauxProvider, fauxAssistantMessage, getCurrentTools, InMemoryCredentialStore } from "@earendil-works/pi-ai";
+import {
+	fauxProvider,
+	fauxAssistantMessage,
+	getCurrentTools,
+	InMemoryCredentialStore,
+	validateToolArguments,
+} from "@earendil-works/pi-ai";
 import {
 	ModelRegistry,
 	ModelRuntime,
@@ -43,9 +49,9 @@ function result(requestedModel: string, text: string, failed = false): SingleRes
 test("a handoff says that the human operator intervened, and nothing more when they did not", () => {
 	const steered = { ...result("agent-0", "used the mock clock"), operatorIntervened: true as const };
 	const output = formatParallelHandoff([steered, result("agent-1", "plain")], () => "/spill");
-	assert.match(
+	assert.equal(
 		output,
-		/1\. agent-0: completed \(the human operator manually redirected it while it ran\)\n2\. agent-1: completed\n/,
+		"Parallel: 2/2 succeeded\n\n### 1 (the human operator manually redirected it while it ran)\n\nused the mock clock\n\n### 2\n\nplain",
 	);
 	assert.equal(interventionNote(result("agent-1", "plain")), undefined);
 });
@@ -58,7 +64,7 @@ test("parallel handoffs retain every agent status and stay within the combined b
 		);
 		const output = formatParallelHandoff(results, (text) => `/spill/${spilled.push(text)}`);
 		for (let i = 0; i < count; i++) {
-			assert.match(output, new RegExp(`agent-${i}:`));
+			assert.match(output, new RegExp(`### ${i + 1}( failed)?\n\nfinding-${i}\n`));
 			assert.match(output, new RegExp(`finding-${i}\n`));
 			assert.match(output, new RegExp(`\\[Output truncated\\. Full output: /spill/${i + 1}\\]`));
 		}
@@ -66,7 +72,7 @@ test("parallel handoffs retain every agent status and stay within the combined b
 			spilled,
 			results.map((r) => (r.messages[0].content as Array<{ text: string }>)[0].text),
 		);
-		assert.match(output, new RegExp(`agent-${count - 1}: failed`));
+		assert.match(output, new RegExp(`### ${count} failed\n`));
 		assert.ok(Buffer.byteLength(output) <= COMBINED_HANDOFF_MAX_BYTES);
 	}
 });
@@ -89,6 +95,21 @@ test("parallel handoffs spill the untruncated child output", () => {
 	const output = formatParallelHandoff([truncated], (text) => `/spill/${spilled.push(text)}`);
 	assert.deepEqual(spilled, [full]);
 	assert.match(output, /\[Output truncated\. Full output: \/spill\/1\]$/);
+});
+
+test("a cleanup failure does not replace what the child reported", () => {
+	const reported = { ...result("agent-0", "report: halfway through", true), timedOut: true };
+	const unsettled = { ...reported, errorMessage: "abort(): still running", cleanupError: "abort(): still running" };
+	assert.equal(
+		formatParallelHandoff([unsettled], () => "/spill", "/t/<id>.jsonl"),
+		"Parallel: 0/1 succeeded\n\n### 1 failed: timed out after 1s\n\nreport: halfway through\n\n[Cleanup error: abort(): still running]",
+	);
+	// Any other error is the result; a transcript location is named only when a result has an id.
+	const errored = { ...reported, errorMessage: "provider error", resumeId: "abc123" };
+	assert.equal(
+		formatParallelHandoff([errored], () => "/spill", "/t/<id>.jsonl"),
+		"Parallel: 0/1 succeeded. Transcripts: /t/<id>.jsonl\n\n### 1 [id: abc123] failed: timed out after 1s\n\nprovider error",
+	);
 });
 
 test("a failed spill keeps the bounded output and says why", () => {
@@ -197,12 +218,14 @@ test(
 			assert.ok(fresh.usage);
 			const freshId = (fresh.details as any).results[0].resumeId;
 			assert.match(freshId, /^[a-f0-9]{6}$/);
-			assert.ok(JSON.stringify(fresh.content).endsWith(`[Subagent id: ${freshId}]"}]`), JSON.stringify(fresh.content));
-			// The child's transcript is where the tool description says, named by the subagent id.
-			const transcriptDir = /full transcript is at (\S+)\/<subagent id>\.jsonl/.exec(
-				tools.get("subagent")!.description,
-			)![1];
-			assert.match(readFileSync(join(transcriptDir, `${freshId}.jsonl`), "utf8"), /fresh task[\s\S]*fresh result/);
+			// The result names the child's transcript, after the id.
+			const freshText = (fresh.content[0] as { text: string }).text;
+			const transcriptFile = new RegExp(`\\n\\n\\[Subagent id: ${freshId}; transcript: (\\S+)\\]$`).exec(freshText)![1];
+			const transcriptDir = dirname(transcriptFile);
+			assert.equal(transcriptFile, join(transcriptDir, `${freshId}.jsonl`));
+			assert.match(readFileSync(transcriptFile, "utf8"), /fresh task[\s\S]*fresh result/);
+			// The declaration is the same in every session: no per-session path.
+			assert.doesNotMatch(tools.get("subagent")!.description, /transcript|tmp/);
 			const transcripts = () =>
 				readdirSync(root, { recursive: true, encoding: "utf8" }).filter((file) => file.endsWith(".jsonl"));
 			faux.setResponses([fauxAssistantMessage("remember the codeword walnut")]);
@@ -238,11 +261,11 @@ test(
 			});
 			assert.equal(batch.isError, false);
 			const batchText = (batch.content[0] as { text: string }).text;
-			assert.match(batchText, new RegExp(`1\\. offline/faux \\[id: ${id}\\]: completed`));
-			assert.match(batchText, /### Result 1\n\nstill walnut/);
-			assert.match(batchText, /### Result 2\n\nnew agent/);
 			const secondId = (batch.details as any).results[1].resumeId;
-			assert.match(batchText, new RegExp(`2\\. offline/faux \\[id: ${secondId}\\]: completed`));
+			assert.equal(
+				batchText,
+				`Parallel: 2/2 succeeded. Transcripts: ${join(transcriptDir, "<id>.jsonl")}\n\n### 1 [id: ${id}]\n\nstill walnut\n\n### 2 [id: ${secondId}]\n\nnew agent`,
+			);
 			faux.setResponses([
 				(context) => {
 					assert.match(JSON.stringify(context.messages), /Say hello/);
@@ -412,6 +435,25 @@ test(
 				.get("subagent")!
 				.execute("call", { tasks: [{ model: "offline/faux", task: "test" }] }, undefined, undefined, unscoped as never);
 			assert.match(JSON.stringify(unscopedResult.content), /unscoped result/);
+			await assert.rejects(
+				tools
+					.get("subagent")!
+					.execute("call", { tasks: [{ model: "missing", task: "test" }] }, undefined, undefined, unscoped as never),
+				/Unknown model "missing"\. No enabledModels are set in pi settings; name an available model as provider\/id, such as offline\/faux\./,
+			);
+			// The schema rejects what execute would otherwise run on defaults: misplaced or misspelt fields and empty tasks.
+			const validate = (args: Record<string, unknown>) =>
+				validateToolArguments(tools.get("subagent")! as never, {
+					type: "toolCall",
+					id: "call",
+					name: "subagent",
+					arguments: args as never,
+				});
+			assert.deepEqual(validate({ tasks: [{ task: "x", model: "faux" }] }), { tasks: [{ task: "x", model: "faux" }] });
+			assert.throws(() => validate({ model: "faux", tasks: [{ task: "x" }] }), /model/);
+			assert.throws(() => validate({ tasks: [{ task: "x", models: "faux" }] }), /models/);
+			assert.throws(() => validate({ tasks: [{ task: "" }] }), /task/);
+			assert.throws(() => validate({ tasks: [] }), /tasks/);
 			await assert.rejects(invoke("subagent", { tasks: [] }), /at least one task/);
 			await events.get("session_shutdown")!({}, ctx);
 		} finally {

@@ -131,26 +131,33 @@ function sanitizeResultForDetails(result: SingleResult): SubagentResultDetails {
 	};
 }
 
-const SubagentParams = Type.Object({
-	tasks: Type.Array(
-		Type.Object({
-			task: Type.String(),
-			model: Type.Optional(
-				Type.String({
-					description: 'Name identifying one enabled model, such as "opus". Default: your own model.',
-				}),
+const SubagentParams = Type.Object(
+	{
+		tasks: Type.Array(
+			Type.Object(
+				{
+					task: Type.String({ minLength: 1 }),
+					model: Type.Optional(
+						Type.String({
+							description: 'Name identifying one enabled model, such as "opus". Default: your own model.',
+						}),
+					),
+					resume: Type.Optional(Type.String()),
+					thinkingLevel: Type.Optional(
+						Type.Unsafe<ThinkingLevel>({
+							type: "string",
+							enum: ["off", "minimal", "low", "medium", "high", "xhigh", "max"],
+						}),
+					),
+				},
+				// Without this a misplaced field, such as a top-level model, is dropped and the call runs on defaults.
+				{ additionalProperties: false },
 			),
-			resume: Type.Optional(Type.String()),
-			thinkingLevel: Type.Optional(
-				Type.Unsafe<ThinkingLevel>({
-					type: "string",
-					enum: ["off", "minimal", "low", "medium", "high", "xhigh", "max"],
-				}),
-			),
-		}),
-		{ minItems: 1 },
-	),
-});
+			{ minItems: 1 },
+		),
+	},
+	{ additionalProperties: false },
+);
 
 interface DispatchItem {
 	model?: string;
@@ -170,13 +177,15 @@ export interface SubagentLimits {
 type PreparedItem = SingleAgentRunRequest & { resumeId: string };
 
 /** The model-visible text of one finished dispatch. The id follows the bounded text, so truncation cannot drop it. */
-function finalHandoffText(result: SingleResult): string {
+function finalHandoffText(result: SingleResult, transcriptFile?: string): string {
 	const isError = isFailedResult(result);
 	// Only the child's own text is bounded and spilled; the status and id around it are always shown.
 	const text = `${isError ? `Agent ${formatResultStatus(result) || "failed"}: ` : ""}${boundWithSpill(getHandoffText(result), FINAL_HANDOFF_MAX_BYTES)}`;
 	const note = interventionNote(result);
 	const noted = note === undefined ? text : `${text}\n\n[Note: ${note}]`;
-	return result.resumeId === undefined ? noted : `${noted}\n\n[Subagent id: ${result.resumeId}]`;
+	if (result.resumeId === undefined) return noted;
+	const transcript = transcriptFile === undefined ? "" : `; transcript: ${transcriptFile}`;
+	return `${noted}\n\n[Subagent id: ${result.resumeId}${transcript}]`;
 }
 
 /** The models a subagent may run on: pi's enabled models, or every available model when none are configured. */
@@ -203,7 +212,7 @@ export default function (pi: ExtensionAPI, sdkServices = createLazySdkRunnerServ
 				return undefined;
 			}
 			const model: ChildModel | undefined =
-				item.model === undefined ? ctx.model : resolveChildModel(item.model, models);
+				item.model === undefined ? ctx.model : resolveChildModel(item.model, models, ctx.scopedModels.length > 0);
 			if (model === undefined) throw new Error("The parent has no current model; provide model");
 			// The item's own level, then a :level suffix in enabledModels. Unset leaves it to pi settings.
 			const thinkingLevel =
@@ -335,10 +344,9 @@ export default function (pi: ExtensionAPI, sdkServices = createLazySdkRunnerServ
 		exposure: "model-only",
 		label: "Subagent",
 		description: [
-			"Delegate tasks to subagents; several tasks run in parallel.",
-			"Give each a narrow task with clear instructions; do not run expensive operations such as builds in parallel.",
-			"Each result carries a subagent id; pass it as resume with a new task to continue that subagent with its context, within an hour of its last use.",
-			`For that hour its full transcript is at ${transcriptDir}/<subagent id>.jsonl; search it for details the result left out.`,
+			"Delegate focused, self-contained tasks to subagents; several tasks run in parallel.",
+			"Do not run expensive operations such as builds in parallel.",
+			"To continue a subagent with its context, pass the id from its result as resume with only a new task, within an hour of its last use.",
 			"Omit optional parameters to use their defaults.",
 		].join(" "),
 		parameters: SubagentParams,
@@ -395,7 +403,9 @@ export default function (pi: ExtensionAPI, sdkServices = createLazySdkRunnerServ
 				});
 				settleResumes(results, tasks);
 				return {
-					content: [{ type: "text", text: formatParallelHandoff(results) }],
+					content: [
+						{ type: "text", text: formatParallelHandoff(results, undefined, join(transcriptDir, "<id>.jsonl")) },
+					],
 					isError: results.some(isFailedResult),
 					details: makeDetails("parallel")(results),
 					usage: aggregateNestedUsage(results.map((item) => item.usage)),
@@ -421,7 +431,12 @@ export default function (pi: ExtensionAPI, sdkServices = createLazySdkRunnerServ
 			);
 			settleResumes([result], [single]);
 			return {
-				content: [{ type: "text", text: finalHandoffText(result) }],
+				content: [
+					{
+						type: "text",
+						text: finalHandoffText(result, result.resumeId && join(transcriptDir, `${result.resumeId}.jsonl`)),
+					},
+				],
 				isError: isFailedResult(result),
 				details: makeDetails("single")([result]),
 				usage: aggregateNestedUsage([result.usage]),
