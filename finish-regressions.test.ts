@@ -7,7 +7,6 @@ import {
 	createEmptyUsage,
 	sanitizeAssistantMessage,
 	FINAL_HANDOFF_MAX_BYTES,
-	FINAL_HANDOFF_MAX_LINES,
 	type AgentSessionEvent,
 	type SessionLike,
 } from "./sdk-runner-core.ts";
@@ -75,13 +74,8 @@ test("multipart final text has one aggregate bound and always marks omitted text
 			sanitizeAssistantMessage({ role: "assistant", content: parts.map((text) => ({ type: "text", text })) }),
 		]);
 		assert.ok(Buffer.byteLength(output) <= FINAL_HANDOFF_MAX_BYTES);
-		assert.ok(output.split("\n").length <= FINAL_HANDOFF_MAX_LINES);
 		const original = parts.join("");
-		if (
-			Buffer.byteLength(original) <= FINAL_HANDOFF_MAX_BYTES &&
-			original.split("\n").length <= FINAL_HANDOFF_MAX_LINES
-		)
-			assert.equal(output, original);
+		if (Buffer.byteLength(original) <= FINAL_HANDOFF_MAX_BYTES) assert.equal(output, original);
 		else assert.match(output, /\[Output truncated\.\]$/);
 	}
 	const message = sanitizeAssistantMessage({

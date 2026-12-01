@@ -21,12 +21,7 @@ import { Type } from "typebox";
 import register from "./index.ts";
 import { renderDispatchResult } from "./renderers.ts";
 import { boundWithSpill, formatParallelHandoff } from "./handoffs.ts";
-import {
-	collectSdkTask,
-	createEmptyUsage,
-	COMBINED_HANDOFF_MAX_BYTES,
-	COMBINED_HANDOFF_MAX_LINES,
-} from "./sdk-runner-core.ts";
+import { collectSdkTask, createEmptyUsage, COMBINED_HANDOFF_MAX_BYTES } from "./sdk-runner-core.ts";
 import type { SingleResult } from "./sdk-orchestration-core.ts";
 
 function result(requestedModel: string, text: string, failed = false): SingleResult {
@@ -63,7 +58,6 @@ test("parallel handoffs retain every agent status and stay within the combined b
 		);
 		assert.match(output, new RegExp(`agent-${count - 1}: failed`));
 		assert.ok(Buffer.byteLength(output) <= COMBINED_HANDOFF_MAX_BYTES);
-		assert.ok(output.split("\n").length <= COMBINED_HANDOFF_MAX_LINES);
 	}
 });
 
@@ -85,20 +79,6 @@ test("parallel handoffs spill the untruncated child output", () => {
 	const output = formatParallelHandoff([truncated], (text) => `/spill/${spilled.push(text)}`);
 	assert.deepEqual(spilled, [full]);
 	assert.match(output, /\[Output truncated\. Full output: \/spill\/1\]$/);
-});
-
-test("parallel handoffs share the budget by what each result needs after its own cap", () => {
-	// Three many-line reports shrink to about 9 KB each at the line cap, leaving room for a 20 KiB one-liner.
-	const manyLines = Array.from({ length: 1500 }, (_, i) => `line ${i} xxxxx`).join("\n");
-	const oneLine = "o".repeat(20 * 1024);
-	const spilled: string[] = [];
-	const output = formatParallelHandoff(
-		[result("a", manyLines), result("b", manyLines), result("c", manyLines), result("wide", oneLine)],
-		(text) => `/spill/${spilled.push(text)}`,
-	);
-	assert.ok(output.includes(oneLine));
-	assert.deepEqual(spilled, [manyLines, manyLines, manyLines]);
-	assert.ok(Buffer.byteLength(output) <= COMBINED_HANDOFF_MAX_BYTES);
 });
 
 test("a failed spill keeps the bounded output and says why", () => {

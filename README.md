@@ -112,15 +112,15 @@ There are no agent definition files. A subagent is a plain Pi session on the mod
 
 ## Limits and cancellation
 
-| Boundary                    | Policy                                                                                                                                                                                                 |
-| --------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| Concurrent child sessions   | 4 shared across single dispatches and batches in a loaded extension module instance                                                                                                                    |
-| Default task timeout        | 1500 seconds (25 minutes), including SDK setup after admission                                                                                                                                         |
-| Timeout override            | Finite positive seconds, at most 7200                                                                                                                                                                  |
-| Individual final handoff    | 24 KiB / 600 lines; the excess is truncated and the full text saved to a temp file named in the output                                                                                                 |
-| Combined parallel handoff   | 50 KiB / 2000 lines; only the largest results are shrunk (and saved in full) when a batch exceeds it. Each result keeps at least 512 bytes / 8 lines, so batches of roughly 90+ long results exceed it |
-| Retained collector messages | Up to 32 messages / 64 KiB; SDK context management is separate                                                                                                                                         |
-| Run tail                    | 32 KiB / 200 lines in memory                                                                                                                                                                           |
+| Boundary                    | Policy                                                                                                                                                                          |
+| --------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Concurrent child sessions   | 4 shared across single dispatches and batches in a loaded extension module instance                                                                                             |
+| Default task timeout        | 1500 seconds (25 minutes), including SDK setup after admission                                                                                                                  |
+| Timeout override            | Finite positive seconds, at most 7200                                                                                                                                           |
+| Individual final handoff    | 24 KiB; the excess is truncated and the full text saved to a temp file named in the output                                                                                      |
+| Combined parallel handoff   | 50 KiB; only the largest results are shrunk (and saved in full) when a batch exceeds it. Each result keeps at least 512 bytes, so batches of roughly 90+ long results exceed it |
+| Retained collector messages | Up to 32 messages / 64 KiB; SDK context management is separate                                                                                                                  |
+| Run tail                    | 32 KiB / 200 lines in memory                                                                                                                                                    |
 
 Queued work is cancellable; queue waiting is outside the per-task execution timeout. If all four slots are quarantined by unsettled work, queued and new tasks fail explicitly without starting. Slots remain reserved until actual cleanup; if some healthy capacity remains, queued work continues through it. These are instance-local limits, not a machine-wide compute quota or spending cap. Avoid concurrent builds and overlapping edits to the same files.
 

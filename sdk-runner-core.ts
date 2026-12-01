@@ -18,7 +18,8 @@ export const TRACE_MAX_ENTRIES = 128;
 
 export interface TextBounds {
 	maxBytes: number;
-	maxLines: number;
+	/** Unset means no line limit. */
+	maxLines?: number;
 }
 
 export function isPathInside(candidate: string, root: string): boolean {
@@ -162,9 +163,7 @@ export interface NestedModelUsage {
 }
 
 export const FINAL_HANDOFF_MAX_BYTES = 24 * 1024;
-export const FINAL_HANDOFF_MAX_LINES = 600;
 export const COMBINED_HANDOFF_MAX_BYTES = 50 * 1024;
-export const COMBINED_HANDOFF_MAX_LINES = 2000;
 export const SUBAGENT_DISPATCH_GUIDANCE =
 	"Use narrow, focused work packages with clear instructions. Avoid running expensive operations, such as builds, in parallel.";
 
@@ -221,7 +220,7 @@ export function appendSubagentNote(base: readonly string[]): string[] {
 }
 
 export function boundFinalHandoff(output: string): string {
-	return boundText(output, { maxBytes: FINAL_HANDOFF_MAX_BYTES, maxLines: FINAL_HANDOFF_MAX_LINES });
+	return boundText(output, { maxBytes: FINAL_HANDOFF_MAX_BYTES });
 }
 
 /** Return the largest UTF-8 prefix that fits without splitting a code point. */
@@ -266,23 +265,24 @@ export function boundText(value: string, bounds: TextBounds, marker = "[Output t
 	if (!Number.isInteger(bounds.maxBytes) || bounds.maxBytes < 1) {
 		throw new Error("Text maxBytes must be a positive integer");
 	}
-	if (!Number.isInteger(bounds.maxLines) || bounds.maxLines < 1) {
+	const maxLines = bounds.maxLines ?? Number.POSITIVE_INFINITY;
+	if (bounds.maxLines !== undefined && (!Number.isInteger(maxLines) || maxLines < 1)) {
 		throw new Error("Text maxLines must be a positive integer");
 	}
 	// Bound the prefix before splitting, so oversized inputs do not allocate an unbounded line array.
 	const byteBounded = truncateUtf8AtByteLimit(value, bounds.maxBytes).text;
 	const lines = byteBounded.split("\n");
-	if (byteBounded.length === value.length && lines.length <= bounds.maxLines) return value;
+	if (byteBounded.length === value.length && lines.length <= maxLines) return value;
 
-	if (bounds.maxLines === 1 || bounds.maxBytes <= Buffer.byteLength(marker, "utf8")) {
+	if (maxLines === 1 || bounds.maxBytes <= Buffer.byteLength(marker, "utf8")) {
 		return truncateUtf8AtByteLimit(marker, bounds.maxBytes).text;
 	}
-	const separator = bounds.maxLines === 2 ? "\n" : "\n\n";
+	const separator = maxLines === 2 ? "\n" : "\n\n";
 	const contentBudget = Math.max(
 		0,
 		bounds.maxBytes - Buffer.byteLength(separator, "utf8") - Buffer.byteLength(marker, "utf8"),
 	);
-	const lineBudget = Math.max(1, bounds.maxLines - separator.length);
+	const lineBudget = Math.max(1, maxLines - separator.length);
 	const lineBounded = lines.slice(0, lineBudget).join("\n");
 	const prefix = truncateUtf8AtByteLimit(lineBounded, contentBudget).text;
 	return prefix ? `${prefix}${separator}${marker}` : marker;

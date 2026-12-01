@@ -1,19 +1,11 @@
 import { mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import {
-	boundText,
-	COMBINED_HANDOFF_MAX_BYTES,
-	COMBINED_HANDOFF_MAX_LINES,
-	FINAL_HANDOFF_MAX_BYTES,
-	FINAL_HANDOFF_MAX_LINES,
-	type TextBounds,
-} from "./sdk-runner-core.ts";
+import { boundText, COMBINED_HANDOFF_MAX_BYTES, FINAL_HANDOFF_MAX_BYTES, type TextBounds } from "./sdk-runner-core.ts";
 import { formatResultStatus, getCurrentOutput, isFailedResult, type SingleResult } from "./sdk-orchestration-core.ts";
 
 /** Smallest share a parallel result is shrunk to; it must hold the spill pointer. */
 const MIN_SHARE_BYTES = 512;
-const MIN_SHARE_LINES = 8;
 
 export type SpillHandoff = (text: string) => string;
 
@@ -44,7 +36,7 @@ export function boundWithSpill(text: string, bounds: TextBounds, spill: SpillHan
 }
 
 export function boundFinalHandoffWithSpill(text: string, spill: SpillHandoff = spillHandoff): string {
-	return boundWithSpill(text, { maxBytes: FINAL_HANDOFF_MAX_BYTES, maxLines: FINAL_HANDOFF_MAX_LINES }, spill);
+	return boundWithSpill(text, { maxBytes: FINAL_HANDOFF_MAX_BYTES }, spill);
 }
 
 /** Largest per-item cap that keeps the total within budget while leaving smaller items whole. */
@@ -74,28 +66,14 @@ export function formatParallelHandoff(results: readonly SingleResult[], spill: S
 	// Each output section adds a short index header and separators; all model names are above.
 	const overhead = results.map((_, i) => `### Result ${i + 1}\n\n\n\n`).join("");
 	const outputs = results.map((r) => getHandoffText(r));
-	// Share the batch budget by what each result needs once it has its own cap applied.
-	const previews = outputs.map((output) =>
-		boundText(output, { maxBytes: FINAL_HANDOFF_MAX_BYTES, maxLines: FINAL_HANDOFF_MAX_LINES }),
-	);
 	const bounds: TextBounds = {
 		maxBytes: Math.max(
 			MIN_SHARE_BYTES,
 			Math.min(
 				FINAL_HANDOFF_MAX_BYTES,
 				sharedCap(
-					previews.map((preview) => Buffer.byteLength(preview, "utf8")),
+					outputs.map((output) => Buffer.byteLength(output, "utf8")),
 					COMBINED_HANDOFF_MAX_BYTES - Buffer.byteLength(summary + overhead),
-				),
-			),
-		),
-		maxLines: Math.max(
-			MIN_SHARE_LINES,
-			Math.min(
-				FINAL_HANDOFF_MAX_LINES,
-				sharedCap(
-					previews.map((preview) => preview.split("\n").length),
-					COMBINED_HANDOFF_MAX_LINES - summary.split("\n").length - results.length * 5,
 				),
 			),
 		),

@@ -812,7 +812,7 @@ test("does not emit a coalesced update after cancellation cleanup", async () => 
 });
 
 test("keeps the full text of an over-budget final message for spilling", async () => {
-	const big = Array.from({ length: 1000 }, (_, index) => `finding ${index}`).join("\n");
+	const big = Array.from({ length: 3000 }, (_, index) => `finding ${index}`).join("\n");
 	for (const [text, expected] of [
 		[big, big],
 		["short", undefined],
