@@ -391,7 +391,7 @@ export default function (pi: ExtensionAPI, sdkServices = createLazySdkRunnerServ
 			const [resume] = checkoutResumes([params]);
 			const startedAt = performance.now();
 			const result = await runSingleAgent(
-				{ defaultCwd, agents, sdkServices, runRegistry, signal, keepSessions: true },
+				{ defaultCwd, agents, sdkServices, runRegistry, signal },
 				{
 					agentName: resume?.agent.name ?? params.agent!,
 					task: params.task,
@@ -636,7 +636,6 @@ export default function (pi: ExtensionAPI, sdkServices = createLazySdkRunnerServ
 					sdkServices,
 					runRegistry,
 					signal,
-					keepSessions: true,
 					onUpdate: onUpdate
 						? (currentResults) => {
 								const running = currentResults.filter((r) => r.state === "queued" || r.state === "running").length;
@@ -674,7 +673,7 @@ export default function (pi: ExtensionAPI, sdkServices = createLazySdkRunnerServ
 			const [resume] = checkoutResumes([single]);
 			const startedAt = performance.now();
 			const result = await runSingleAgent(
-				{ defaultCwd, agents, sdkServices, runRegistry, signal, keepSessions: true },
+				{ defaultCwd, agents, sdkServices, runRegistry, signal },
 				{
 					agentName: resume?.agent.name ?? params.agent!,
 					task: single.task,

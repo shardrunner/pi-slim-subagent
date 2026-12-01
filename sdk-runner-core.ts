@@ -367,8 +367,6 @@ export interface SdkTaskRequest {
 	observer?: SdkTaskObserver;
 	/** Internal only: an existing child session to prompt again instead of creating one. */
 	session?: SessionLike;
-	/** Internal only: leave the session open and return it on the result for a later resume. */
-	keepSession?: boolean;
 }
 
 export type SdkCancellationCause = "aborted" | "timedOut";
@@ -550,7 +548,7 @@ export interface SdkTaskResult {
 	cleanupError?: string;
 	/** Internal only. Unsettled work retains its scheduler slot and registry. */
 	settlement?: Promise<void>;
-	/** Internal only: the live child session, kept open for a later resume. Usable once `settlement`, if any, resolves. */
+	/** Internal only: the live child session, which the caller now owns. Usable once `settlement`, if any, resolves. */
 	session?: SessionLike;
 	timedOut: boolean;
 	aborted: boolean;
@@ -1014,18 +1012,16 @@ export async function collectSdkTask(
 			}
 			unsubscribe = undefined;
 		}
-		const keep = request.keepSession === true && cancellation !== undefined;
+		// The session is never disposed here: the caller owns it and may prompt it again.
 		const cleanup = async () => {
-			// Never dispose or hand back a session while its prompt is still mutating state.
+			// It is only usable once its prompt and any requested abort have stopped mutating it.
 			if (pendingPrompt) await pendingPrompt.catch(() => undefined);
-			if (keep) await cancellation?.waitForAbort();
-			else if (cancellation) await cancellation.disposeSession(session);
-			else await session.dispose();
+			await cancellation?.waitForAbort();
 		};
 		const cleanupPromise = cleanup().catch((error: unknown) => {
 			diagnose(`session cleanup: ${errorText(error)}`);
 		});
-		if (keep) result.session = session;
+		result.session = session;
 		if (!pendingPrompt && (await settlesWithin(cleanupPromise, cleanupGraceMs))) {
 			if (cancellation) cleanupErrors.push(...cancellation.cleanupErrors);
 		} else {

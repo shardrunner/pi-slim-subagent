@@ -47,7 +47,7 @@ export interface SingleResult {
 	/** Internal only; never serialize into tool details. */
 	fullOutput?: SdkTaskResult["fullOutput"];
 	progress?: SdkTaskResult["progress"];
-	/** Internal only: the live child session, kept open so the parent can resume it once `settlement`, if any, resolves. */
+	/** Internal only: the live child session, which the caller owns and can resume once `settlement`, if any, resolves. */
 	resumable?: ResumableSession;
 	/** The id the parent passes as `resume` to prompt this child again. */
 	resumeId?: string;
@@ -89,8 +89,6 @@ export interface OrchestrationContext {
 	runTask?: SdkTaskRunner;
 	runRegistry?: SubagentRunRegistry;
 	scheduler?: RunScheduler;
-	/** Keep settled child sessions open and return them as `resumable`; the caller then owns them. */
-	keepSessions?: boolean;
 }
 
 export type SingleResultUpdateCallback = (result: SingleResult) => void;
@@ -284,7 +282,6 @@ export async function runSingleAgent(
 				timeoutSeconds,
 				signal: context.signal,
 				...(request.resume === undefined ? {} : { session: request.resume.session }),
-				...(context.keepSessions ? { keepSession: true } : {}),
 				...(activeRun === undefined ? {} : { observer: activeRun }),
 			};
 			const onTaskUpdate = (update: SdkTaskUpdate) => {

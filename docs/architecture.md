@@ -60,7 +60,7 @@ The trade-off is weaker failure isolation. A blocked event loop or uncooperative
 2. A timeout or parent abort wins once; subsequent cancellation sources cannot change its classification.
 3. Setup cancellation returns promptly and observes late setup fulfillment/rejection.
 4. Running cancellation requests SDK abort and waits for a bounded grace period. The SDK prompt preflight callback checks the same cancellation state synchronously before agent execution, preventing delayed authentication or pre-prompt compaction from starting a new run after cancellation, even after the tool result has returned.
-5. If the prompt is unsettled, defer disposal until it settles. If abort/disposal is unsettled, retain its promise.
+5. If the prompt or the abort is unsettled, retain its promise as the run's settlement; the session is not handed to the store until it resolves.
 6. Return a stable failure; retain the run registration and scheduler slot until cleanup actually completes. Late errors go to an isolated diagnostic sink.
 7. Mark retained slots quarantined. If every slot is quarantined, reject existing waiters and new admissions instead of hanging batches behind unsettled work. A slot becomes available only after actual settlement.
 
@@ -72,7 +72,7 @@ A timeout is not proof that file writes stopped. Repeating a task while its prio
 
 The loader and both dispatch tools use `model-only` exposure. Direct parent-model calls persist the tool-result records needed for branch activation; nested calls through `ctx.executeTool()` (including codemode scripts) are unavailable. Dispatch results mark failure with native `isError` while preserving bounded details and usage.
 
-Every dispatch asks the collector to keep its child session open. Once the prompt and any requested abort have settled, the session goes into `ResumableSessions` under a short random id, which is appended to the handoff. Passing that id as `resume` checks the session out, prompts it again, and puts it back under the same id.
+The collector never disposes a child session; it returns it to the caller. Once the prompt and any requested abort have settled, the session goes into `ResumableSessions` under a short random id, which is appended to the handoff. Passing that id as `resume` checks the session out, prompts it again, and puts it back under the same id.
 
 - **Check-out is exclusive.** A session is out of the store while it runs, so a second resume of the same id fails. All resumed ids in a call are checked out before anything runs; if one is rejected, the others are put back.
 - **Settled means resumable.** Failed, timed-out and aborted runs keep their session. A run whose prompt or abort does not settle within the cleanup grace period still returns its id, reserved as running; the session is stored when cleanup actually completes.

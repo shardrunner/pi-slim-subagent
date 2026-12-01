@@ -697,7 +697,7 @@ test("collects finalized assistant messages and streams text deltas", async () =
 	assert.equal(result.exitCode, 0);
 	assert.equal(typeof result.timing.firstEventMs, "number");
 	assert.equal(typeof result.timing.firstTextDeltaMs, "number");
-	assert.equal(session.disposeCalls, 1);
+	assert.equal(session.disposeCalls, 0);
 });
 
 test("reports bounded reasoning, tool, and assistant activity without exposing private thinking", async () => {
@@ -1007,7 +1007,7 @@ test("drops finalized tool-result payloads and ignores late events after cleanup
 	assert.equal(session.unsubscribeCalls, 1);
 	assert.equal(session.listeners.size, 0);
 	assert.equal(session.retainedListeners.length, 1);
-	assert.equal(session.disposeCalls, 1);
+	assert.equal(session.disposeCalls, 0);
 });
 
 test("aborts an already-cancelled parent before prompting", async () => {
@@ -1022,7 +1022,7 @@ test("aborts an already-cancelled parent before prompting", async () => {
 	assert.equal(result.aborted, true);
 	assert.equal(result.timedOut, false);
 	assert.equal(result.stopReason, "aborted");
-	assert.equal(session.disposeCalls, 1);
+	assert.equal(session.disposeCalls, 0);
 });
 
 test("cooperatively aborts a running prompt and cleans up the parent listener", async () => {
@@ -1047,7 +1047,7 @@ test("cooperatively aborts a running prompt and cleans up the parent listener", 
 		assert.equal(session.unsubscribeCalls, 1);
 		assert.equal(signalInstrumentation.addCalls(), 1);
 		assert.equal(signalInstrumentation.removeCalls(), 1);
-		assert.equal(session.disposeCalls, 1);
+		assert.equal(session.disposeCalls, 0);
 	} finally {
 		releasePrompt?.();
 		signalInstrumentation.restore();
@@ -1067,7 +1067,7 @@ test("aborts once at the deadline and reports a timeout", async () => {
 	assert.equal(result.aborted, false);
 	assert.equal(result.stopReason, "timeout");
 	assert.equal(result.exitCode, 1);
-	assert.equal(session.disposeCalls, 1);
+	assert.equal(session.disposeCalls, 0);
 });
 
 test("does not create a deadline when timeoutSeconds is zero", async () => {
@@ -1081,14 +1081,13 @@ test("does not create a deadline when timeoutSeconds is zero", async () => {
 
 	assert.equal(result.timedOut, false);
 	assert.equal(session.abortCalls, 0);
-	assert.equal(session.disposeCalls, 1);
+	assert.equal(session.disposeCalls, 0);
 });
 
-test("closes cancellation sources before session disposal", async () => {
+test("closes cancellation sources once the prompt completes", async () => {
 	const controller = new AbortController();
 	const signalInstrumentation = instrumentSignal(controller.signal);
 	const session = new FakeSession();
-	session.disposeImpl = () => controller.abort();
 
 	try {
 		const result = await collectSdkTask(request({ signal: controller.signal, timeoutSeconds: 0 }), session);
@@ -1098,7 +1097,7 @@ test("closes cancellation sources before session disposal", async () => {
 		assert.equal(result.exitCode, 0);
 		assert.equal(session.abortCalls, 0);
 		assert.equal(signalInstrumentation.removeCalls(), 1);
-		assert.equal(session.disposeCalls, 1);
+		assert.equal(session.disposeCalls, 0);
 	} finally {
 		signalInstrumentation.restore();
 	}
@@ -1145,7 +1144,7 @@ test("clears a transient retry error after the latest assistant succeeds", async
 	assert.equal(result.exitCode, 0);
 });
 
-test("preserves the primary prompt error and disposes after failure", async () => {
+test("preserves the primary prompt error and keeps the session after failure", async () => {
 	const session = new FakeSession();
 	session.promptImpl = async () => {
 		throw new Error("model failed");
@@ -1157,7 +1156,7 @@ test("preserves the primary prompt error and disposes after failure", async () =
 	assert.equal(result.stopReason, "error");
 	assert.equal(result.exitCode, 1);
 	assert.equal(typeof result.timing.completionMs, "number");
-	assert.equal(session.disposeCalls, 1);
+	assert.equal(session.disposeCalls, 0);
 });
 
 test("returns promptly when cancelled setup never settles", async () => {
@@ -1551,10 +1550,10 @@ test("retains an abort cleanup error without replacing a primary error", async (
 	assert.equal(result.errorMessage, "model failed");
 	assert.match(result.cleanupError ?? "", /abort failed/);
 	assert.equal(session.abortCalls, 1);
-	assert.equal(session.disposeCalls, 1);
+	assert.equal(session.disposeCalls, 0);
 });
 
-test("covers setup deadline cancellation and disposes a session created afterward", async () => {
+test("covers setup deadline cancellation without prompting a session created afterward", async () => {
 	const session = new FakeSession();
 	const setup = deferred();
 	const setupSession = setup.promise.then(() => session);
@@ -1575,7 +1574,7 @@ test("covers setup deadline cancellation and disposes a session created afterwar
 		assert.equal(result.stopReason, "timeout");
 		assert.equal(session.promptCalls.length, 0);
 		assert.equal(session.abortCalls, 1);
-		assert.equal(session.disposeCalls, 1);
+		assert.equal(session.disposeCalls, 0);
 		assert.equal(timerInstrumentation.cleared(), 1);
 	} finally {
 		setup.resolve();
@@ -1610,7 +1609,7 @@ test("installs parent cancellation during setup and classifies it without prompt
 		assert.equal(result.stopReason, "aborted");
 		assert.equal(session.promptCalls.length, 0);
 		assert.equal(session.abortCalls, 1);
-		assert.equal(session.disposeCalls, 1);
+		assert.equal(session.disposeCalls, 0);
 		assert.equal(signalInstrumentation.removeCalls(), 1);
 	} finally {
 		setup.resolve();
@@ -1702,17 +1701,12 @@ test("starts and finishes run tracking around every known-agent dispatch", async
 	assert.match(result.errorMessage ?? "", /provider failed/);
 });
 
-test("disposes a child session unless the caller asked to keep it", async () => {
-	const disposed = new FakeSession();
-	const fresh = await collectSdkTask(request(), disposed, undefined, { startedAt: 0, setupMs: 0 });
-	assert.equal(fresh.session, undefined);
-	assert.equal(disposed.disposeCalls, 1);
-
-	const kept = new FakeSession();
-	const result = await collectSdkTask(request({ keepSession: true }), kept, undefined, { startedAt: 0, setupMs: 0 });
-	assert.equal(result.session, kept);
-	assert.equal(kept.disposeCalls, 0);
-	assert.equal(kept.listeners.size, 0);
+test("hands the child session back to the caller without disposing it", async () => {
+	const session = new FakeSession();
+	const result = await collectSdkTask(request(), session, undefined, { startedAt: 0, setupMs: 0 });
+	assert.equal(result.session, session);
+	assert.equal(session.disposeCalls, 0);
+	assert.equal(session.listeners.size, 0);
 });
 
 test("keeps a timed-out or failed child session once it has settled", async () => {
@@ -1720,7 +1714,7 @@ test("keeps a timed-out or failed child session once it has settled", async () =
 	let finishPrompt!: () => void;
 	timedOut.promptImpl = () => new Promise<void>((resolve) => (finishPrompt = resolve));
 	timedOut.abortImpl = async () => finishPrompt();
-	const timeoutResult = await collectSdkTask(request({ keepSession: true, timeoutSeconds: 0.01 }), timedOut);
+	const timeoutResult = await collectSdkTask(request({ timeoutSeconds: 0.01 }), timedOut);
 	assert.equal(timeoutResult.timedOut, true);
 	assert.equal(timeoutResult.session, timedOut);
 	assert.equal(timedOut.disposeCalls, 0);
@@ -1729,7 +1723,7 @@ test("keeps a timed-out or failed child session once it has settled", async () =
 	failed.promptImpl = async () => {
 		throw new Error("provider failed");
 	};
-	const failedResult = await collectSdkTask(request({ keepSession: true }), failed);
+	const failedResult = await collectSdkTask(request(), failed);
 	assert.equal(failedResult.errorMessage, "provider failed");
 	assert.equal(failedResult.session, failed);
 });
@@ -1738,7 +1732,7 @@ test("returns a child session that is still stopping together with its settlemen
 	const slow = new FakeSession();
 	let finishPrompt!: () => void;
 	slow.promptImpl = () => new Promise<void>((resolve) => (finishPrompt = resolve));
-	const result = await collectSdkTask(request({ keepSession: true, timeoutSeconds: 0.01 }), slow, undefined, {
+	const result = await collectSdkTask(request({ timeoutSeconds: 0.01 }), slow, undefined, {
 		cleanupGraceMs: 5,
 	});
 	assert.equal(result.timedOut, true);
@@ -1767,14 +1761,9 @@ test("resumes an existing child session without creating or disposing one", asyn
 			return session as never;
 		},
 	};
-	const first = await runSdkTask(
-		request({ task: "one", keepSession: true }),
-		{} as SdkRunnerServices,
-		undefined,
-		options,
-	);
+	const first = await runSdkTask(request({ task: "one" }), {} as SdkRunnerServices, undefined, options);
 	const second = await runSdkTask(
-		request({ task: "two", keepSession: true, session: first.session }),
+		request({ task: "two", session: first.session }),
 		{} as SdkRunnerServices,
 		undefined,
 		options,
@@ -1788,7 +1777,7 @@ test("resumes an existing child session without creating or disposing one", asyn
 	assert.equal(session.disposeCalls, 0);
 });
 
-test("orchestration keeps child sessions only on request and resumes with the stored agent and cwd", async () => {
+test("orchestration returns each child session and resumes with the stored agent and cwd", async () => {
 	const session = new FakeSession();
 	const requests: SdkTaskRequest[] = [];
 	const context = {
@@ -1797,28 +1786,21 @@ test("orchestration keeps child sessions only on request and resumes with the st
 		sdkServices: {} as SdkRunnerServices,
 		runTask: async (taskRequest: SdkTaskRequest) => {
 			requests.push(taskRequest);
-			return sdkResult("done", taskRequest.keepSession ? { session } : {});
+			return sdkResult("done", { session });
 		},
 	};
 
-	const fresh = await runSingleAgent(context, { agentName: "luna", task: "fresh task" });
-	assert.equal(requests[0].keepSession, undefined);
-	assert.equal(fresh.resumable, undefined);
-
-	const kept = await runSingleAgent(
-		{ ...context, keepSessions: true },
-		{ agentName: "luna", task: "first", cwd: "/work" },
-	);
-	assert.deepEqual(kept.resumable, { agent: orchestrationAgent("luna"), cwd: "/work", session });
+	const first = await runSingleAgent(context, { agentName: "luna", task: "first", cwd: "/work" });
+	assert.deepEqual(first.resumable, { agent: orchestrationAgent("luna"), cwd: "/work", session });
 
 	const resumed = await runSingleAgent(
-		{ ...context, agents: [], keepSessions: true },
-		{ agentName: "luna", task: "second", resume: kept.resumable },
+		{ ...context, agents: [] },
+		{ agentName: "luna", task: "second", resume: first.resumable },
 	);
-	assert.equal(requests[2].session, session);
-	assert.equal(requests[2].cwd, "/work");
-	assert.equal(requests[2].agent.name, "luna");
-	assert.deepEqual(resumed.resumable, kept.resumable);
+	assert.equal(requests[1].session, session);
+	assert.equal(requests[1].cwd, "/work");
+	assert.equal(requests[1].agent.name, "luna");
+	assert.deepEqual(resumed.resumable, first.resumable);
 	assert.equal(resumed.state, "succeeded");
 });
 
@@ -1827,7 +1809,7 @@ test("orchestration hands back a resumed session when the runner returns none", 
 	const resume = { agent: orchestrationAgent("luna"), cwd: "/work", session };
 	const run = (runTask: () => Promise<SdkTaskResult>, signal?: AbortSignal) =>
 		runSingleAgent(
-			{ defaultCwd: "/parent", agents: [], sdkServices: {} as SdkRunnerServices, signal, keepSessions: true, runTask },
+			{ defaultCwd: "/parent", agents: [], sdkServices: {} as SdkRunnerServices, signal, runTask },
 			{ agentName: "luna", task: "second", resume },
 		);
 

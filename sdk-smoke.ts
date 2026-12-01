@@ -438,6 +438,14 @@ function contextFor(agent: AgentConfig, services: SdkRunnerServices, cwd: string
 	};
 }
 
+/** The smoke harness never resumes a child, so it releases each session itself. */
+function releaseSession<T extends SingleResult>(result: T): T {
+	void Promise.resolve(result.settlement)
+		.then(() => result.resumable?.session.dispose())
+		.catch(() => undefined);
+	return result;
+}
+
 async function runSingle(
 	options: SmokeOptions,
 	services: SdkRunnerServices,
@@ -448,12 +456,14 @@ async function runSingle(
 	signal?: AbortSignal,
 ): Promise<SingleResult> {
 	const agent = await createSmokeAgent(options, tools);
-	return runSingleAgent(contextFor(agent, services, requestCwd, signal), {
-		agentName: SMOKE_AGENT_NAME,
-		task,
-		cwd: requestCwd,
-		timeoutSeconds,
-	});
+	return releaseSession(
+		await runSingleAgent(contextFor(agent, services, requestCwd, signal), {
+			agentName: SMOKE_AGENT_NAME,
+			task,
+			cwd: requestCwd,
+			timeoutSeconds,
+		}),
+	);
 }
 
 async function createServices(): Promise<{ services: SdkRunnerServices; serviceInitMs: number }> {
@@ -508,7 +518,7 @@ export async function runParallelHi(options: SmokeOptions = {}): Promise<SmokeRe
 		const runtime = await createServices();
 		serviceInitMs = runtime.serviceInitMs;
 		const agent = await createSmokeAgent(options, []);
-		return runParallel({
+		const results = await runParallel({
 			tasks: [
 				{ agent: SMOKE_AGENT_NAME, task: "hi" },
 				{ agent: SMOKE_AGENT_NAME, task: "hi" },
@@ -519,6 +529,7 @@ export async function runParallelHi(options: SmokeOptions = {}): Promise<SmokeRe
 			agents: [agent],
 			sdkServices: runtime.services,
 		});
+		return results.map(releaseSession);
 	});
 	const results = observed.value && Array.isArray(observed.value) ? observed.value : [];
 	return baseReport("parallel", observed, serviceInitMs, results);

@@ -81,7 +81,9 @@ test("cancelled uncooperative prompts return with tracked late cleanup", async (
 	assert.equal(disposed, false);
 	finish();
 	await result.settlement;
-	assert.equal(disposed, true);
+	// The session is handed back for a later resume, not disposed.
+	assert.equal(result.session, session);
+	assert.equal(disposed, false);
 });
 
 for (const cause of ["aborted", "timedOut"] as const) {
@@ -136,7 +138,7 @@ for (const cause of ["aborted", "timedOut"] as const) {
 				await result.settlement;
 			}
 			assert.equal(executed, false);
-			assert.equal(disposed, true);
+			assert.equal(disposed, false);
 			assert.equal(result[cause], true);
 			assert.equal(result.exitCode, 1);
 			assert.equal(JSON.stringify(result), snapshot);
@@ -162,26 +164,32 @@ for (const disposition of ["handled", "queued"] as const) {
 		assert.equal(result.stopReason, "error");
 		assert.match(result.errorMessage ?? "", new RegExp(`prompt was ${disposition}; expected started`));
 		assert.deepEqual(result.messages, []);
-		assert.equal(disposed, true);
+		assert.equal(disposed, false);
 	});
 }
 
-test("unsettled disposal is bounded and late cleanup cannot mutate the result", async () => {
-	let dispose!: () => void;
+test("an unsettled abort is bounded and late cleanup cannot mutate the result", async () => {
+	let finishPrompt!: () => void;
+	let finishAbort!: () => void;
 	const session: SessionLike = {
 		subscribe: () => () => {},
-		prompt: async () => {},
-		abort: async () => {},
-		dispose: () =>
+		prompt: () =>
 			new Promise<void>((resolve) => {
-				dispose = resolve;
+				finishPrompt = resolve;
 			}),
+		abort: () => {
+			finishPrompt();
+			return new Promise<void>((resolve) => {
+				finishAbort = resolve;
+			});
+		},
+		dispose: () => {},
 	};
-	const result = await collectSdkTask({ ...request, timeoutSeconds: 1 }, session, undefined, { cleanupGraceMs: 5 });
-	assert.equal(result.exitCode, 1);
+	const result = await collectSdkTask(request, session, undefined, { cleanupGraceMs: 5 });
+	assert.equal(result.timedOut, true);
 	assert.ok(result.settlement);
 	const snapshot = JSON.stringify(result);
-	dispose();
+	finishAbort();
 	await result.settlement;
 	assert.equal(JSON.stringify(result), snapshot);
 });
