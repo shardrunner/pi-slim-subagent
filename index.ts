@@ -10,7 +10,7 @@ import { StringEnum } from "@earendil-works/pi-ai";
 import { CONFIG_DIR_NAME, type ExtensionAPI, type ExtensionContext } from "@earendil-works/pi-coding-agent";
 import { Text } from "@earendil-works/pi-tui";
 import { renderDispatchResult } from "./renderers.ts";
-import { boundFinalHandoffWithSpill, formatParallelHandoff, getHandoffText } from "./handoffs.ts";
+import { boundWithSpill, formatParallelHandoff, getHandoffText } from "./handoffs.ts";
 import { Type } from "typebox";
 import { formatModelList, resolveChildModel, type ChildModel } from "./models.ts";
 import { createLazySdkRunnerServices } from "./sdk-runner.ts";
@@ -21,8 +21,7 @@ import {
 	isFailedResult,
 	runParallel,
 	runSingleAgent,
-	selectTimeoutSeconds,
-	type ParallelItemInput,
+	type SingleAgentRunRequest,
 	type SingleResult,
 } from "./sdk-orchestration-core.ts";
 import {
@@ -33,18 +32,14 @@ import {
 	DEFAULT_TIMEOUT_SECONDS,
 	FINAL_HANDOFF_MAX_BYTES,
 	MAX_TIMEOUT_SECONDS,
-	SUBAGENT_DISPATCH_GUIDANCE,
-	TRACE_ENTRY_MAX_BYTES,
-	TRACE_ENTRY_MAX_LINES,
-	TRACE_MAX_ENTRIES,
-	TRACE_TOTAL_MAX_BYTES,
-	TRACE_TOTAL_MAX_LINES,
 	validateChildCwd,
 } from "./sdk-runner-core.ts";
 import { ActiveRunRegistry, type RunSnapshot } from "./run-registry.ts";
 import { ResumableSessions } from "./resumable-sessions.ts";
 import { reconcileDynamicallyLoadedTool } from "./tool-activation.ts";
-import { SUBAGENT_LOADER_TOOL_NAME, SUBAGENT_TOOL_NAME } from "./tool-names.ts";
+
+const SUBAGENT_TOOL_NAME = "subagent";
+const SUBAGENT_LOADER_TOOL_NAME = "load_subagents";
 const DETAILS_TEXT_MAX_BYTES = 2 * 1024;
 const DETAILS_TEXT_MAX_LINES = 80;
 const DETAILS_TOOL_CALL_LIMIT = 32;
@@ -74,7 +69,6 @@ function formatRunDetails(run: RunSnapshot, now: number): string[] {
 		`Status: ${run.status}`,
 		`Phase: ${run.phase}${run.currentTool ? ` (${run.currentTool})` : ""}`,
 		`PID: ${run.pid}`,
-		`Cwd: ${run.cwd}`,
 		`Elapsed: ${formatDuration(now - run.startedAt)}`,
 		`Last event: ${new Date(run.lastEventAt).toISOString()} (${formatDuration(now - run.lastEventAt)} ago)`,
 		`Last activity/output: ${run.lastOutputAt === undefined ? "never" : `${new Date(run.lastOutputAt).toISOString()} (${formatDuration(now - run.lastOutputAt)} ago)`}`,
@@ -90,15 +84,7 @@ function formatRunDetails(run: RunSnapshot, now: number): string[] {
 
 export type SubagentResultDetails = Omit<
 	SingleResult,
-	| "messages"
-	| "stderr"
-	| "cleanupError"
-	| "streamingText"
-	| "fullOutput"
-	| "task"
-	| "errorMessage"
-	| "resumable"
-	| "settlement"
+	"messages" | "cleanupError" | "streamingText" | "fullOutput" | "task" | "errorMessage" | "resumable" | "settlement"
 > & {
 	task: string;
 	toolCalls: string[];
@@ -107,7 +93,7 @@ export type SubagentResultDetails = Omit<
 export interface SubagentDetails {
 	mode: "single" | "parallel";
 	results: SubagentResultDetails[];
-	elapsedMs?: number;
+	elapsedMs: number;
 }
 
 function collectToolCallNames(result: SingleResult): string[] {
@@ -123,20 +109,6 @@ function collectToolCallNames(result: SingleResult): string[] {
 	return names;
 }
 
-function sanitizeTraceForDetails(trace: readonly string[]): string[] {
-	const retained: string[] = [];
-	for (const entry of trace.slice(-TRACE_MAX_ENTRIES)) {
-		retained.push(boundText(entry, { maxBytes: TRACE_ENTRY_MAX_BYTES, maxLines: TRACE_ENTRY_MAX_LINES }));
-		while (
-			Buffer.byteLength(retained.join("\n"), "utf8") > TRACE_TOTAL_MAX_BYTES ||
-			retained.join("\n").split("\n").length > TRACE_TOTAL_MAX_LINES
-		) {
-			retained.shift();
-		}
-	}
-	return retained;
-}
-
 function sanitizeResultForDetails(result: SingleResult): SubagentResultDetails {
 	const boundIdentifier = (value: string): string =>
 		boundText(value, { maxBytes: DETAILS_IDENTIFIER_MAX_BYTES, maxLines: 1 });
@@ -144,7 +116,7 @@ function sanitizeResultForDetails(result: SingleResult): SubagentResultDetails {
 		state: result.state,
 		requestedModel: boundIdentifier(result.requestedModel),
 		task: boundText(result.task, { maxBytes: DETAILS_TEXT_MAX_BYTES, maxLines: DETAILS_TEXT_MAX_LINES }),
-		trace: sanitizeTraceForDetails(result.trace ?? []),
+		trace: [...(result.trace ?? [])],
 		exitCode: result.exitCode,
 		usage: { ...result.usage },
 		model: result.model === undefined ? undefined : boundIdentifier(result.model),
@@ -221,18 +193,18 @@ interface DispatchItem {
 	model?: string;
 	task: string;
 	resume?: string;
-	thinkingLevel?: ParallelItemInput["thinkingLevel"];
+	thinkingLevel?: SingleAgentRunRequest["thinkingLevel"];
 	timeoutSeconds?: number;
 }
 
 /** A validated dispatch: a new child with its resolved model, or a checked-out session to prompt again. */
-type PreparedItem = ParallelItemInput & { resumeId?: string };
+type PreparedItem = SingleAgentRunRequest & { resumeId?: string };
 
 /** The model-visible text of one finished dispatch. The id follows the bounded text, so truncation cannot drop it. */
 function finalHandoffText(result: SingleResult): string {
 	const isError = isFailedResult(result);
 	// Only the child's own text is bounded and spilled; the status and id around it are always shown.
-	const text = `${isError ? `Agent ${formatResultStatus(result) || "failed"}: ` : ""}${boundFinalHandoffWithSpill(getHandoffText(result, isError))}`;
+	const text = `${isError ? `Agent ${formatResultStatus(result) || "failed"}: ` : ""}${boundWithSpill(getHandoffText(result), FINAL_HANDOFF_MAX_BYTES)}`;
 	return result.resumeId === undefined ? text : `${text}\n\n[Subagent id: ${result.resumeId}]`;
 }
 
@@ -392,7 +364,7 @@ export default function (pi: ExtensionAPI, sdkServices = createLazySdkRunnerServ
 		label: "Subagent",
 		description: [
 			"Delegate tasks to subagents: single (task) or parallel (tasks).",
-			SUBAGENT_DISPATCH_GUIDANCE,
+			"Use narrow, focused work packages with clear instructions. Avoid running expensive operations, such as builds, in parallel.",
 			"Each result carries a subagent id; pass it as resume (in place of model) with a new task to continue that subagent with its context, within an hour of its last use.",
 			`A final handoff over ${FINAL_HANDOFF_MAX_BYTES} bytes, or the largest ones in a parallel batch over ${COMBINED_HANDOFF_MAX_BYTES} bytes, is truncated, with the full text saved to a file named in the output.`,
 			"Omit optional parameters to use their defaults.",
@@ -402,7 +374,6 @@ export default function (pi: ExtensionAPI, sdkServices = createLazySdkRunnerServ
 		async execute(_toolCallId, params, signal, onUpdate, ctx) {
 			const cwd = validateChildCwd(ctx.cwd, ctx.isProjectTrusted(), CONFIG_DIR_NAME);
 
-			if ("chain" in params) throw new Error("Chain mode is no longer supported");
 			const hasTasks = (params.tasks?.length ?? 0) > 0;
 			const hasSingle = Boolean(params.task);
 			if (Number(hasTasks) + Number(hasSingle) !== 1) {
@@ -412,12 +383,13 @@ export default function (pi: ExtensionAPI, sdkServices = createLazySdkRunnerServ
 				throw new Error("In parallel mode, put resume on the task it applies to");
 			}
 
+			const startedAt = performance.now();
 			const makeDetails =
 				(mode: "single" | "parallel") =>
-				(results: SingleResult[], elapsedMs?: number, sanitize = sanitizeResultForDetails): SubagentDetails => ({
+				(results: SingleResult[], sanitize = sanitizeResultForDetails): SubagentDetails => ({
 					mode,
 					results: results.map(sanitize),
-					...(elapsedMs === undefined ? {} : { elapsedMs }),
+					elapsedMs: performance.now() - startedAt,
 				});
 			const context = { cwd, sdkServices, runRegistry, signal };
 			// Shown to the user only: the parent cannot act on a provider or model substitution.
@@ -427,7 +399,6 @@ export default function (pi: ExtensionAPI, sdkServices = createLazySdkRunnerServ
 					if (mismatch !== undefined) ctx.ui.notify(mismatch, "warning");
 				}
 			};
-			const startedAt = performance.now();
 
 			if (params.tasks && params.tasks.length > 0) {
 				const tasks = prepare(params.tasks, enabledModels(ctx), ctx.model);
@@ -455,7 +426,7 @@ export default function (pi: ExtensionAPI, sdkServices = createLazySdkRunnerServ
 											text: `Parallel: ${done}/${currentResults.length} done, ${running} running...`,
 										},
 									],
-									details: makeDetails("parallel")(currentResults, performance.now() - startedAt, progressRow),
+									details: makeDetails("parallel")(currentResults, progressRow),
 								});
 							}
 						: undefined,
@@ -465,7 +436,7 @@ export default function (pi: ExtensionAPI, sdkServices = createLazySdkRunnerServ
 				return {
 					content: [{ type: "text", text: formatParallelHandoff(results) }],
 					isError: results.some(isFailedResult),
-					details: makeDetails("parallel")(results, performance.now() - startedAt),
+					details: makeDetails("parallel")(results),
 					usage: aggregateNestedUsage(results.map((item) => item.usage)),
 				};
 			}
@@ -473,7 +444,7 @@ export default function (pi: ExtensionAPI, sdkServices = createLazySdkRunnerServ
 			const [single] = prepare([{ ...params, task: params.task! }], enabledModels(ctx), ctx.model);
 			const result = await runSingleAgent(
 				context,
-				{ ...single, timeoutSeconds: selectTimeoutSeconds(undefined, single.timeoutSeconds) },
+				single,
 				onUpdate
 					? (currentResult) =>
 							onUpdate({
@@ -483,7 +454,7 @@ export default function (pi: ExtensionAPI, sdkServices = createLazySdkRunnerServ
 										text: boundFinalHandoff(getCurrentOutput(currentResult) || "(running...)"),
 									},
 								],
-								details: makeDetails("single")([currentResult], performance.now() - startedAt),
+								details: makeDetails("single")([currentResult]),
 							})
 					: undefined,
 			);
@@ -492,7 +463,7 @@ export default function (pi: ExtensionAPI, sdkServices = createLazySdkRunnerServ
 			return {
 				content: [{ type: "text", text: finalHandoffText(result) }],
 				isError: isFailedResult(result),
-				details: makeDetails("single")([result], performance.now() - startedAt),
+				details: makeDetails("single")([result]),
 				usage: aggregateNestedUsage([result.usage]),
 			};
 		},
@@ -519,8 +490,6 @@ export default function (pi: ExtensionAPI, sdkServices = createLazySdkRunnerServ
 			);
 		},
 
-		renderResult(result, options, theme) {
-			return renderDispatchResult(result, options, theme);
-		},
+		renderResult: renderDispatchResult,
 	});
 }

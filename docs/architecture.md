@@ -33,7 +33,7 @@ Pi parent session
 
 ## Why in-process SDK sessions?
 
-The SDK avoids spawning another Pi process per task and makes lifecycle events, usage, cancellation, and session persistence directly available. A lazy runtime avoids initialization until the first actual dispatch; concurrent first callers share initialization.
+The SDK avoids spawning another Pi process per task and makes lifecycle events, usage, and cancellation directly available. A lazy runtime avoids initialization until the first actual dispatch; concurrent first callers share initialization.
 
 The trade-off is weaker failure isolation. A blocked event loop or uncooperative tool can affect the host. This design provides cooperative cancellation and bounded waiting, not process termination. A subprocess/container backend would be a different, valid design when hard isolation matters more than integration overhead. There are no published speedup claims for this implementation.
 
@@ -83,7 +83,7 @@ The collector never disposes a child session; it returns it to the caller. Once 
 - Parallel handoffs reserve status for every agent before distributing output space. A verbose early result cannot erase a later failure.
 - Handoff bounds are lossless for completed messages. Text cut from a final handoff is written to a temp file named in the truncation marker; only a reply interrupted mid-stream, or a failed write, is cut without one. A parallel batch over its combined budget shrinks only its largest results; smaller ones stay whole.
 - Tool traces contain names/events only; payloads and private reasoning are not serialized into them.
-- Multipart assistant text shares one aggregate byte/line budget and marks omitted text. Streaming truncation uses explicit state, never a marker-string comparison.
+- Multipart assistant text shares one aggregate byte budget and marks omitted text. Streaming truncation uses explicit state, never a marker-string comparison.
 - Collector text/messages are bounded before being retained. This does not cap the SDK's own context or allocations made by a provider/tool before it emits an event.
 - Run snapshots and tails are instance-local and in memory; there are no registry files, heartbeat timers, or stale-owner detection. A replacement instance cannot inspect retired-instance runs. Absence of a record is not proof that work stopped.
 
@@ -101,7 +101,6 @@ These were considered and left out on purpose. Revisit them only for a reproduce
 - **No durable resume.** Child sessions are never written to disk, so a subagent cannot be resumed after a reload, session switch or restart, and navigating the parent tree does not rewind it.
 - **No quarantine expiry.** Elapsed time does not prove that work stopped, so only actual settlement releases a slot.
 - **No agent definitions.** A child is a model name plus a task; there are no role prompts, tool allowlists or project-local agents, and no guided workflow command.
-- **No chain mode.** Single and parallel dispatch cover the use cases; chains were removed.
 - **No global configuration bag.** Each bound (handoff, retained messages, traces, tails) lives with the module that owns the data.
 - **SDK layers stay separate.** Construction (`sdk-runner.ts`), event collection (`sdk-runner-core.ts`) and batch dispatch (`sdk-orchestration-core.ts`) have distinct responsibilities; merging them would not remove lifecycle states.
 - **Benchmarks are opt-in tooling.** `sdk-smoke.ts` is excluded from the package and not imported at runtime.

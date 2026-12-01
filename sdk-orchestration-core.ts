@@ -2,7 +2,6 @@ import { sharedScheduler, type RunScheduler, type RunSlot } from "./scheduler.ts
 import type { ResumableSession } from "./resumable-sessions.ts";
 import { modelReference, type ChildModel, type ThinkingLevel } from "./models.ts";
 import {
-	DEFAULT_TIMEOUT_SECONDS,
 	normalizeDispatchTimeoutSeconds,
 	createEmptyUsage,
 	type AgentMessage,
@@ -34,7 +33,6 @@ export interface SingleResult {
 	exitCode: number;
 	messages: AgentMessage[];
 	trace?: string[];
-	stderr: string;
 	usage: SdkTaskResult["usage"];
 	/** Provider and model id the child last answered on, as reported by its assistant messages. */
 	provider?: string;
@@ -77,7 +75,6 @@ export interface SubagentRunRegistry {
 	start(input: {
 		model: string;
 		task: string;
-		cwd: string;
 		timeoutSeconds: number;
 		thinkingLevel?: ThinkingLevel;
 	}): SdkTaskObserver & { readonly runId: string; finish(): void };
@@ -95,17 +92,8 @@ export interface OrchestrationContext {
 
 export type SingleResultUpdateCallback = (result: SingleResult) => void;
 
-export interface ParallelItemInput {
-	model: ChildModel;
-	task: string;
-	session?: SessionLike;
-	cwd?: string;
-	thinkingLevel?: ThinkingLevel;
-	timeoutSeconds?: number;
-}
-
 export interface ParallelRunOptions extends OrchestrationContext {
-	tasks: readonly ParallelItemInput[];
+	tasks: readonly SingleAgentRunRequest[];
 	topLevelThinkingLevel?: ThinkingLevel;
 	topLevelTimeoutSeconds?: number;
 	onUpdate?: (results: SingleResult[]) => void;
@@ -115,24 +103,8 @@ function emptyTiming(): SdkTiming {
 	return { setupMs: 0, totalMs: 0, timedOut: false };
 }
 
-function emptyUsage(): SdkTaskResult["usage"] {
-	return createEmptyUsage();
-}
-
-export function selectThinkingLevel(
-	itemThinkingLevel: ThinkingLevel | undefined,
-	topLevelThinkingLevel: ThinkingLevel | undefined,
-): ThinkingLevel | undefined {
-	return itemThinkingLevel ?? topLevelThinkingLevel;
-}
-
-export function selectTimeoutSeconds(
-	itemTimeoutSeconds: number | undefined,
-	topLevelTimeoutSeconds: number | undefined,
-): number {
-	return normalizeDispatchTimeoutSeconds(
-		itemTimeoutSeconds !== undefined ? itemTimeoutSeconds : topLevelTimeoutSeconds,
-	);
+export function selectTimeoutSeconds(itemTimeoutSeconds: number | undefined, topLevelTimeoutSeconds?: number): number {
+	return normalizeDispatchTimeoutSeconds(itemTimeoutSeconds ?? topLevelTimeoutSeconds);
 }
 
 export function getFinalOutput(messages: AgentMessage[]): string {
@@ -175,7 +147,6 @@ function failedSingleResult(result: SingleResult, error: unknown): SingleResult 
 		...result,
 		state: "failed",
 		exitCode: 1,
-		stderr: result.stderr || errorText(error),
 		stopReason: "error",
 		errorMessage: errorText(error),
 		timedOut: false,
@@ -187,16 +158,7 @@ function failedSingleResult(result: SingleResult, error: unknown): SingleResult 
 	};
 }
 
-function adaptSdkResult(
-	model: ChildModel,
-	task: string,
-	timeoutSeconds: number,
-	result: SdkTaskResult,
-	/** Set for a finished run, whose session is handed back for resuming. */
-	kept?: { resumed?: SessionLike },
-): SingleResult {
-	// Nothing disposes a resumed session, so it is handed back even when the runner returned early.
-	const session = result.session ?? kept?.resumed;
+function adaptSdkResult(model: ChildModel, task: string, timeoutSeconds: number, result: SdkTaskResult): SingleResult {
 	return {
 		state: result.aborted ? "cancelled" : isFailedResult(result) ? "failed" : "succeeded",
 		settlement: result.settlement,
@@ -205,7 +167,6 @@ function adaptSdkResult(
 		exitCode: result.exitCode,
 		messages: result.messages,
 		trace: [...(result.trace ?? [])],
-		stderr: result.errorMessage ?? "",
 		usage: result.usage,
 		provider: result.provider,
 		model: result.model,
@@ -219,7 +180,6 @@ function adaptSdkResult(
 		streamingText: result.streamingText,
 		fullOutput: result.fullOutput,
 		progress: result.progress,
-		...(session === undefined || kept === undefined ? {} : { resumable: { model, session } }),
 	};
 }
 
@@ -229,14 +189,14 @@ export async function runSingleAgent(
 	onUpdate?: SingleResultUpdateCallback,
 ): Promise<SingleResult> {
 	if (typeof context.sdkServices !== "function") void Promise.resolve(context.sdkServices).catch(() => undefined);
-	const timeoutSeconds = selectTimeoutSeconds(request.timeoutSeconds, undefined);
+	const timeoutSeconds = selectTimeoutSeconds(request.timeoutSeconds);
 	const { model } = request;
 
 	let currentResult = adaptSdkResult(model, request.task, timeoutSeconds, {
 		exitCode: 0,
 		messages: [],
 		trace: [],
-		usage: emptyUsage(),
+		usage: createEmptyUsage(),
 		timedOut: false,
 		aborted: false,
 		timing: emptyTiming(),
@@ -247,13 +207,11 @@ export async function runSingleAgent(
 	try {
 		release = await (context.scheduler ?? sharedScheduler).acquire(context.signal);
 		if (context.signal?.aborted) throw new Error("Subagent was aborted while queued");
-		const cwd = context.cwd;
 		// A resumed session keeps the level it started with; the runner reports the live level once known.
 		const thinkingLevel = request.session === undefined ? request.thinkingLevel : undefined;
 		const activeRun = context.runRegistry?.start({
 			model: modelReference(model),
 			task: request.task,
-			cwd,
 			timeoutSeconds,
 			thinkingLevel,
 		});
@@ -261,7 +219,7 @@ export async function runSingleAgent(
 			const taskRequest: SdkTaskRequest = {
 				model,
 				task: request.task,
-				cwd,
+				cwd: context.cwd,
 				thinkingLevel,
 				timeoutSeconds,
 				signal: context.signal,
@@ -283,7 +241,11 @@ export async function runSingleAgent(
 				: await runSdkTask(taskRequest, context.sdkServices, onTaskUpdate);
 			settlement = result.settlement;
 			if (settlement) release.quarantine();
-			return adaptSdkResult(model, request.task, timeoutSeconds, result, { resumed: request.session });
+			const finished = adaptSdkResult(model, request.task, timeoutSeconds, result);
+			// Nothing disposes a resumed session, so it is handed back even when the runner returned early.
+			const session = result.session ?? request.session;
+			if (session !== undefined) finished.resumable = { model, session };
+			return finished;
 		} finally {
 			if (settlement) {
 				void settlement
@@ -333,15 +295,14 @@ async function mapWithConcurrencyLimit<TIn, TOut>(
 	return results;
 }
 
-function placeholderResult(item: ParallelItemInput, timeoutSeconds: number): SingleResult {
+function placeholderResult(item: SingleAgentRunRequest, timeoutSeconds: number): SingleResult {
 	return {
 		state: "queued",
 		requestedModel: modelReference(item.model),
 		task: item.task,
 		exitCode: -1,
 		messages: [],
-		stderr: "",
-		usage: emptyUsage(),
+		usage: createEmptyUsage(),
 		timedOut: false,
 		aborted: false,
 		timeoutSeconds,
@@ -350,7 +311,6 @@ function placeholderResult(item: ParallelItemInput, timeoutSeconds: number): Sin
 }
 
 export async function runParallel(options: ParallelRunOptions): Promise<SingleResult[]> {
-	const topLevelThinkingLevel = options.topLevelThinkingLevel;
 	const topLevelTimeoutSeconds = options.topLevelTimeoutSeconds;
 	const allResults = options.tasks.map((item) =>
 		placeholderResult(item, selectTimeoutSeconds(item.timeoutSeconds, topLevelTimeoutSeconds)),
@@ -364,7 +324,7 @@ export async function runParallel(options: ParallelRunOptions): Promise<SingleRe
 				model: item.model,
 				task: item.task,
 				session: item.session,
-				thinkingLevel: selectThinkingLevel(item.thinkingLevel, topLevelThinkingLevel),
+				thinkingLevel: item.thinkingLevel ?? options.topLevelThinkingLevel,
 				timeoutSeconds: allResults[index].timeoutSeconds,
 			},
 			(current) => {
@@ -382,15 +342,10 @@ function formatSeconds(milliseconds: number): string {
 	return `${(Math.max(0, milliseconds) / 1000).toFixed(1)}s`;
 }
 
-function formatTimeoutSeconds(timeoutSeconds: number): string {
-	return String(timeoutSeconds);
-}
-
 export function formatResultStatus(
 	result: Pick<SingleResult, "timedOut" | "aborted" | "timeoutSeconds" | "stopReason" | "exitCode">,
 ): string | undefined {
-	if (result.timedOut)
-		return `timed out after ${formatTimeoutSeconds(result.timeoutSeconds ?? DEFAULT_TIMEOUT_SECONDS)}s`;
+	if (result.timedOut) return `timed out after ${result.timeoutSeconds}s`;
 	if (result.aborted) return "aborted";
 	if (result.stopReason && result.stopReason !== "stop" && result.stopReason !== "end") return result.stopReason;
 	return result.exitCode !== 0 ? "failed" : undefined;

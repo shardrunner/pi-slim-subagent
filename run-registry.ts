@@ -11,7 +11,6 @@ export type RunStatus = "active";
 export interface StartRunInput {
 	model: string;
 	task: string;
-	cwd: string;
 	timeoutSeconds: number;
 	thinkingLevel?: ThinkingLevel;
 }
@@ -29,7 +28,6 @@ interface RunRecord {
 	pid: number;
 	model: string;
 	taskPreview: string;
-	cwd: string;
 	startedAt: number;
 	lastEventAt: number;
 	lastOutputAt?: number;
@@ -133,7 +131,6 @@ export class ActiveRunRegistry {
 				pid: this.pid,
 				model: utf8Head(input.model, 256),
 				taskPreview: utf8Head(input.task, TASK_PREVIEW_MAX_BYTES),
-				cwd: utf8Head(input.cwd, 4096),
 				startedAt,
 				lastEventAt: startedAt,
 				phase: "setup",

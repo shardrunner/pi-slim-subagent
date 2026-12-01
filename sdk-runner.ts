@@ -4,7 +4,7 @@ import type {
 	SettingsManager as SettingsManagerType,
 } from "@earendil-works/pi-coding-agent";
 import {
-	appendSubagentNote,
+	SUBAGENT_CONTEXT_SYSTEM_PROMPT,
 	collectSdkTask,
 	createEmptyUsage,
 	createSdkTaskCancellation,
@@ -69,7 +69,7 @@ export async function createChildResourceLoader(options: {
 		// Child sessions are leaf agents: retain context discovery, but expose no skills.
 		noExtensions: true,
 		skillsOverride: (current) => disableSkills(current),
-		appendSystemPromptOverride: (base) => appendSubagentNote(base),
+		appendSystemPromptOverride: (base) => [...base, SUBAGENT_CONTEXT_SYSTEM_PROMPT],
 	});
 }
 
@@ -112,41 +112,6 @@ function resolveServiceSource(source: SdkRunnerServicesSource): Promise<SdkRunne
 export function preferCurrentStreamingText(finalizedText: string, streamingText?: string): string {
 	if (streamingText && streamingText !== finalizedText) return streamingText;
 	return finalizedText || streamingText || "";
-}
-
-export interface SdkSessionConstructionOptions {
-	cwd: string;
-	agentDir: string;
-	modelRuntime: ModelRuntime;
-	model: unknown;
-	/** Unset lets the SDK apply the per-model and default levels from pi settings. */
-	thinkingLevel?: ThinkingLevel;
-	resourceLoader: unknown;
-	sessionManager: unknown;
-	settingsManager: unknown;
-}
-
-export interface SdkSessionConstructionInputs {
-	request: SdkTaskRequest;
-	services: SdkRunnerServices;
-	agentDir: string;
-	loader: unknown;
-	settingsManager: unknown;
-	sessionManager: unknown;
-}
-
-/** Keep production createAgentSession wiring inspectable without a provider call. */
-export function buildCreateAgentSessionOptions(inputs: SdkSessionConstructionInputs): SdkSessionConstructionOptions {
-	return {
-		cwd: inputs.request.cwd,
-		agentDir: inputs.agentDir,
-		modelRuntime: inputs.services.modelRuntime,
-		model: inputs.request.model,
-		thinkingLevel: inputs.request.thinkingLevel,
-		resourceLoader: inputs.loader,
-		sessionManager: inputs.sessionManager,
-		settingsManager: inputs.settingsManager,
-	};
 }
 
 function setupFailure(
@@ -272,17 +237,17 @@ async function createSdkSession(request: SdkTaskRequest, services: SdkRunnerServ
 	await loader.reload();
 	throwIfSetupAborted(request);
 
-	const sessionOptions = buildCreateAgentSessionOptions({
-		request,
-		services,
+	// No tool list: a child gets pi's default tools. An unset thinking level falls back to pi settings.
+	const { session } = await createAgentSession({
+		cwd: request.cwd,
 		agentDir,
-		loader,
-		settingsManager,
+		modelRuntime: services.modelRuntime,
+		model: request.model,
+		thinkingLevel: request.thinkingLevel,
+		resourceLoader: loader,
 		sessionManager,
-	});
-	const { session } = await createAgentSession(
-		sessionOptions as Parameters<PiCodingAgentModule["createAgentSession"]>[0],
-	);
+		settingsManager,
+	} as unknown as Parameters<PiCodingAgentModule["createAgentSession"]>[0]);
 	return session as AgentSession;
 }
 

@@ -9,7 +9,6 @@ import {
 	formatTimingFooter,
 	runParallel as corerunParallel,
 	runSingleAgent as corerunSingleAgent,
-	selectThinkingLevel,
 	selectTimeoutSeconds,
 	type SingleResult,
 	describeModelMismatch,
@@ -19,8 +18,6 @@ import { isForbiddenPiJsonModeArgv } from "./sdk-smoke.ts";
 import { reconcileDynamicallyLoadedTool, wasToolDynamicallyLoaded } from "./tool-activation.ts";
 import {
 	aggregateNestedUsage,
-	appendSubagentNote,
-	SUBAGENT_CONTEXT_SYSTEM_PROMPT,
 	boundText,
 	collectSdkTask,
 	createEmptyUsage,
@@ -38,7 +35,6 @@ import {
 	type SdkTaskUpdate,
 } from "./sdk-runner-core.ts";
 import {
-	buildCreateAgentSessionOptions,
 	createLazySdkRunnerServices,
 	preferCurrentStreamingText,
 	runSdkTask,
@@ -186,12 +182,6 @@ test("selects item timeout before top-level timeout and rejects disabled deadlin
 	assert.throws(() => selectTimeoutSeconds(undefined, Number.NaN), /finite/);
 });
 
-test("selects item thinking level before the top-level default", () => {
-	assert.equal(selectThinkingLevel(undefined, undefined), undefined);
-	assert.equal(selectThinkingLevel(undefined, "xhigh"), "xhigh");
-	assert.equal(selectThinkingLevel("off", "xhigh"), "off");
-});
-
 test("finds a UTF-8-safe prefix for parallel output", () => {
 	const cap = 50 * 1024;
 	const prefix = "a".repeat(cap - 1);
@@ -201,10 +191,6 @@ test("finds a UTF-8-safe prefix for parallel output", () => {
 	assert.equal(truncated.text, prefix);
 	assert.equal(truncated.byteLength, cap - 1);
 	assert.equal(truncated.text.includes("€"), false);
-});
-
-test("appends the subagent note after the normal resource prompt", () => {
-	assert.deepEqual(appendSubagentNote(["base", "context"]), ["base", "context", SUBAGENT_CONTEXT_SYSTEM_PROMPT]);
 });
 
 test("shares the empty usage initializer for new result boundaries", () => {
@@ -221,35 +207,6 @@ test("shares the empty usage initializer for new result boundaries", () => {
 		contextTokens: 0,
 		turns: 0,
 	});
-});
-
-test("builds production SDK session options with the shared model runtime", () => {
-	const loader = {};
-	const settingsManager = {};
-	const sessionManager = {};
-	const services = { modelRuntime: {} } as SdkRunnerServices;
-	const model = childModel("luna");
-	const options = buildCreateAgentSessionOptions({
-		request: request({ model, thinkingLevel: "high" }),
-		services,
-		agentDir: "/agent",
-		loader,
-		settingsManager,
-		sessionManager,
-	});
-
-	assert.equal(options.cwd, "/tmp");
-	assert.equal(options.agentDir, "/agent");
-	assert.strictEqual(options.modelRuntime, services.modelRuntime);
-	assert.equal("authStorage" in options, false);
-	assert.equal("modelRegistry" in options, false);
-	// No tool list: a child gets pi's default tools.
-	assert.equal("tools" in options, false);
-	assert.strictEqual(options.resourceLoader, loader);
-	assert.strictEqual(options.sessionManager, sessionManager);
-	assert.strictEqual(options.settingsManager, settingsManager);
-	assert.strictEqual(options.model, model);
-	assert.equal(options.thinkingLevel, "high");
 });
 
 test("restores dynamically loaded tools while preserving explicit active-tool selections", () => {
@@ -1802,7 +1759,6 @@ test("constructs lazy orchestration without initializing services and adapts fir
 	assert.equal(result.exitCode, 1);
 	assert.equal(result.stopReason, "error");
 	assert.equal(result.errorMessage, "lazy service rejected");
-	assert.equal(result.stderr, "lazy service rejected");
 	assert.deepEqual(result.messages, []);
 });
 

@@ -189,7 +189,7 @@ test("an unsettled abort is bounded and late cleanup cannot mutate the result", 
 
 test("session shutdown preserves unsettled run evidence until its owner finishes", () => {
 	const registry = new ActiveRunRegistry();
-	const handle = registry.start({ model: "test", task: "test", cwd: tmpdir(), timeoutSeconds: 1 });
+	const handle = registry.start({ model: "test", task: "test", timeoutSeconds: 1 });
 	handle.observeEvent({ phase: "cleanup" });
 	registry.shutdown({ preserveActive: true });
 	assert.equal(registry.get(handle.runId).phase, "cleanup");

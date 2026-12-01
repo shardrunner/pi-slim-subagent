@@ -6,7 +6,6 @@ function startInput() {
 	return {
 		model: "scout",
 		task: "Inspect the implementation",
-		cwd: "/work/project",
 		timeoutSeconds: 120,
 		thinkingLevel: "high" as const,
 	};

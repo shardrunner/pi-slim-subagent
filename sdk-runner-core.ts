@@ -10,10 +10,6 @@ export const DEFAULT_STREAMING_UPDATE_DELAY_MS = 16;
 export const DEFAULT_CLEANUP_GRACE_MS = 2_000;
 export const RETAINED_MESSAGES_MAX_BYTES = 64 * 1024;
 export const RETAINED_MESSAGES_MAX_COUNT = 32;
-export const TRACE_ENTRY_MAX_BYTES = 8 * 1024;
-export const TRACE_ENTRY_MAX_LINES = 80;
-export const TRACE_TOTAL_MAX_BYTES = 32 * 1024;
-export const TRACE_TOTAL_MAX_LINES = 400;
 export const TRACE_MAX_ENTRIES = 128;
 
 export interface TextBounds {
@@ -150,9 +146,6 @@ export interface NestedModelUsage {
 
 export const FINAL_HANDOFF_MAX_BYTES = 24 * 1024;
 export const COMBINED_HANDOFF_MAX_BYTES = 50 * 1024;
-export const SUBAGENT_DISPATCH_GUIDANCE =
-	"Use narrow, focused work packages with clear instructions. Avoid running expensive operations, such as builds, in parallel.";
-
 export function createEmptyUsage(): UsageStats {
 	return {
 		input: 0,
@@ -200,10 +193,6 @@ export function aggregateNestedUsage(usages: readonly UsageStats[]): NestedModel
 
 export const SUBAGENT_CONTEXT_SYSTEM_PROMPT =
 	"You are running as a subagent. Only your final message is returned to the agent that delegated this task, and nobody can answer questions while you work.";
-
-export function appendSubagentNote(base: readonly string[]): string[] {
-	return [...base, SUBAGENT_CONTEXT_SYSTEM_PROMPT];
-}
 
 export function boundFinalHandoff(output: string): string {
 	return boundText(output, { maxBytes: FINAL_HANDOFF_MAX_BYTES });
@@ -680,17 +669,11 @@ export async function collectSdkTask(
 	};
 
 	const appendTrace = (entry: string) => {
-		const bounded = boundText(entry, { maxBytes: TRACE_ENTRY_MAX_BYTES, maxLines: TRACE_ENTRY_MAX_LINES });
-		result.trace.push(bounded);
-		while (
-			result.trace.length > TRACE_MAX_ENTRIES ||
-			Buffer.byteLength(result.trace.join("\n"), "utf8") > TRACE_TOTAL_MAX_BYTES ||
-			result.trace.join("\n").split("\n").length > TRACE_TOTAL_MAX_LINES
-		) {
-			result.trace.shift();
-		}
+		// Entries are short fixed phrases around a bounded tool name, so only their count needs a cap.
+		result.trace.push(entry);
+		if (result.trace.length > TRACE_MAX_ENTRIES) result.trace.shift();
 		try {
-			request.observer?.appendTrace?.(bounded);
+			request.observer?.appendTrace?.(entry);
 		} catch (error: unknown) {
 			observerError ??= error;
 		}

@@ -9,7 +9,7 @@ This is a personal automation tool with full user-level system access, not a sec
 - Child extension and skill discovery is disabled. **Parent permission gates, sandbox extensions, path protection, audit hooks, custom tools, and extension-defined providers are not inherited.** Do not delegate assuming those controls are active.
 - Every child has Pi's default built-in tools, including the shell and file edits. There is no per-child tool restriction: "read-only" in a task is an instruction to the model, not a capability limit.
 - Children run in the parent's cwd; if it holds protected project resources, Pi project trust is required. Trust checks are not filesystem access controls: context files and tool reads can still contain hostile instructions.
-- Handoff labels and escaping help distinguish reference data from instructions; they do not eliminate prompt injection. Loader opt-in and task wording are instructions to the parent model, not permissions enforced against it.
+- Handoff labels help distinguish reference data from instructions; they do not eliminate prompt injection. Loader opt-in and task wording are instructions to the parent model, not permissions enforced against it.
 
 ## Cancellation and concurrency
 
@@ -24,7 +24,7 @@ A subagent id resolves only inside the extension instance that created it; anoth
 | Location                                    | Contents                                                                              | Retention                                                               |
 | ------------------------------------------- | ------------------------------------------------------------------------------------- | ----------------------------------------------------------------------- |
 | Parent conversation                         | Task/tool call, bounded final handoff, bounded metadata trace, usage, subagent ids    | Pi session lifetime                                                     |
-| Owning extension's memory                   | Task preview, cwd, PID, timestamps, bounded assistant text and lifecycle trace        | Removed on completion; not available after instance replacement/restart |
+| Owning extension's memory                   | Task preview, PID, timestamps, bounded assistant text and lifecycle trace             | Removed on completion; not available after instance replacement/restart |
 | Owning extension's memory                   | Live child sessions kept for resume, including tool payloads and reasoning            | One hour after last use; dropped on instance replacement/restart        |
 | `<tmpdir>/pi-subagent-handoff-*/handoff.md` | Full text of a final handoff that exceeded its budget (`0700` directory, `0600` file) | Until the OS or you remove it                                           |
 

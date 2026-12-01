@@ -31,7 +31,6 @@ function result(requestedModel: string, text: string, failed = false): SingleRes
 		task: "test",
 		exitCode: failed ? 1 : 0,
 		messages: [{ role: "assistant", content: [{ type: "text", text }] }],
-		stderr: "",
 		usage: createEmptyUsage(),
 		timedOut: false,
 		aborted: false,
@@ -82,7 +81,7 @@ test("parallel handoffs spill the untruncated child output", () => {
 });
 
 test("a failed spill keeps the bounded output and says why", () => {
-	const bounded = boundWithSpill("x".repeat(1000), { maxBytes: 200, maxLines: 10 }, () => {
+	const bounded = boundWithSpill("x".repeat(1000), 200, () => {
 		throw new Error("ENOSPC: no space left on device");
 	});
 	assert.match(
@@ -93,7 +92,7 @@ test("a failed spill keeps the bounded output and says why", () => {
 });
 
 test("single handoffs spill to a readable file only when over budget", () => {
-	const bounds = { maxBytes: 200, maxLines: 10 };
+	const bounds = 200;
 	assert.equal(boundWithSpill("short", bounds), "short");
 	const full = "x".repeat(1000);
 	const bounded = boundWithSpill(full, bounds);
@@ -101,7 +100,7 @@ test("single handoffs spill to a readable file only when over budget", () => {
 	assert.ok(spillPath);
 	try {
 		assert.equal(readFileSync(spillPath, "utf8"), full);
-		assert.ok(Buffer.byteLength(bounded) <= bounds.maxBytes);
+		assert.ok(Buffer.byteLength(bounded) <= bounds);
 	} finally {
 		rmSync(dirname(spillPath), { recursive: true });
 	}
@@ -201,7 +200,12 @@ test(
 				file.endsWith(".jsonl"),
 			);
 			assert.equal(parentTranscripts.length, 1);
-			faux.setResponses([fauxAssistantMessage("fresh result")]);
+			faux.setResponses([
+				(context) => {
+					assert.match(JSON.stringify(context.messages), /You are running as a subagent\./);
+					return fauxAssistantMessage("fresh result");
+				},
+			]);
 			const fresh = await invoke("subagent", { model: "faux", task: "fresh task" });
 			assert.match(JSON.stringify(fresh.content), /fresh result/);
 			assert.equal(fresh.isError, false);
@@ -355,14 +359,6 @@ test(
 			await assert.rejects(
 				invoke("subagent", { model: "faux", task: "one", tasks: [{ model: "faux", task: "two" }] }),
 				/exactly one/,
-			);
-			await assert.rejects(
-				invoke("subagent", { chain: [{ model: "faux", task: "one" }] }),
-				/chain mode is no longer supported/i,
-			);
-			await assert.rejects(
-				invoke("subagent", { model: "faux", task: "one", chain: [] }),
-				/chain mode is no longer supported/i,
 			);
 			await events.get("session_shutdown")!({}, ctx);
 		} finally {

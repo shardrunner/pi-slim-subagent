@@ -4,7 +4,7 @@ An opinionated personal [Pi](https://github.com/earendil-works/pi) extension for
 
 **Fresh context by default. Any subagent can be resumed by id. Bounded handoffs. Visible execution state.**
 
-This builds on Pi's subagent example, replacing subprocess-per-task execution with in-process SDK sessions and adding in-memory resume, shared admission control, bounded output, and a guided implement/review workflow. It is not an official Pi component or a sandbox.
+This builds on Pi's subagent example, replacing subprocess-per-task execution with in-process SDK sessions and adding in-memory resume, shared admission control, and bounded output. It is not an official Pi component or a sandbox.
 
 ## Quick start
 
@@ -42,11 +42,11 @@ Once hosted, the same package can be installed with `pi install git:github.com/<
 
 ## What it does
 
-| Entry point               | Purpose                                                                    |
-| ------------------------- | -------------------------------------------------------------------------- |
-| `load_subagents` tool     | Only tool loaded at startup; enables the `subagent` tool on demand         |
-| `subagent` tool           | Single, parallel, resume, overrides, and project agents (loaded on demand) |
-| `/agents [run-id-prefix]` | Inspect this instance's active runs without a model call (TUI/RPC)         |
+| Entry point               | Purpose                                                                            |
+| ------------------------- | ---------------------------------------------------------------------------------- |
+| `load_subagents` tool     | Only tool loaded at startup; enables the `subagent` tool on demand                 |
+| `subagent` tool           | Single or parallel dispatch on a chosen model, and resume by id (loaded on demand) |
+| `/agents [run-id-prefix]` | Inspect this instance's active runs without a model call (TUI/RPC)                 |
 
 Only `load_subagents` is active at startup (plus a one-line prompt snippet so the model knows delegation exists). Calling it enables the `subagent` tool and returns the enabled models; the list is not embedded in an always-visible schema. Models are resolved again on every dispatch. In `print`/JSON mode, UI-only commands do not provide interactive inspection.
 
@@ -147,7 +147,6 @@ Read [SECURITY.md](SECURITY.md) before using agents on sensitive repositories.
 
 1. Inspect `/agents` and the working tree. An absent run record does not prove all descendant processes have stopped, particularly after reload.
 2. If a subagent is still running, wait for settlement or deliberately stop Pi and inspect its descendants. Do not reload to bypass ongoing work.
-3. Earlier versions stored transcripts under `<agent-dir>/subagent-continuations/`. They are no longer read or written and can be deleted.
 
 Do not commit your agent directory, credentials, runtime snapshots, or session transcripts to this repository.
 

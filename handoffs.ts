@@ -1,29 +1,30 @@
 import { mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { boundText, COMBINED_HANDOFF_MAX_BYTES, FINAL_HANDOFF_MAX_BYTES, type TextBounds } from "./sdk-runner-core.ts";
+import { boundText, COMBINED_HANDOFF_MAX_BYTES, FINAL_HANDOFF_MAX_BYTES } from "./sdk-runner-core.ts";
 import { formatResultStatus, getCurrentOutput, isFailedResult, type SingleResult } from "./sdk-orchestration-core.ts";
 
 /** Smallest share a parallel result is shrunk to; it must hold the spill pointer. */
 const MIN_SHARE_BYTES = 512;
 
-export type SpillHandoff = (text: string) => string;
+type SpillHandoff = (text: string) => string;
 
 /** Persist an over-budget handoff where the parent can read it, and return its path. */
-export function spillHandoff(text: string): string {
+function spillHandoff(text: string): string {
 	const file = join(mkdtempSync(join(tmpdir(), "pi-subagent-handoff-")), "handoff.md");
 	writeFileSync(file, text, { encoding: "utf8", mode: 0o600 });
 	return file;
 }
 
 /** The untruncated text a result hands back to the parent. */
-export function getHandoffText(result: SingleResult, isError = isFailedResult(result)): string {
+export function getHandoffText(result: SingleResult): string {
 	const output = result.fullOutput ?? getCurrentOutput(result);
-	return (isError ? result.errorMessage || result.stderr || output : output) || "(no output)";
+	return (isFailedResult(result) ? result.errorMessage || output : output) || "(no output)";
 }
 
 /** Bound text for the parent; anything cut is spilled to a file named in the truncation marker. */
-export function boundWithSpill(text: string, bounds: TextBounds, spill: SpillHandoff = spillHandoff): string {
+export function boundWithSpill(text: string, maxBytes: number, spill: SpillHandoff = spillHandoff): string {
+	const bounds = { maxBytes };
 	if (boundText(text, bounds) === text) return text;
 	let marker: string;
 	try {
@@ -33,10 +34,6 @@ export function boundWithSpill(text: string, bounds: TextBounds, spill: SpillHan
 		marker = `[Output truncated. Saving the full output failed: ${error instanceof Error ? error.message : String(error)}]`;
 	}
 	return boundText(text, bounds, marker);
-}
-
-export function boundFinalHandoffWithSpill(text: string, spill: SpillHandoff = spillHandoff): string {
-	return boundWithSpill(text, { maxBytes: FINAL_HANDOFF_MAX_BYTES }, spill);
 }
 
 /** Largest per-item cap that keeps the total within budget while leaving smaller items whole. */
@@ -66,19 +63,18 @@ export function formatParallelHandoff(results: readonly SingleResult[], spill: S
 	// Each output section adds a short index header and separators; all model names are above.
 	const overhead = results.map((_, i) => `### Result ${i + 1}\n\n\n\n`).join("");
 	const outputs = results.map((r) => getHandoffText(r));
-	const bounds: TextBounds = {
-		maxBytes: Math.max(
-			MIN_SHARE_BYTES,
-			Math.min(
-				FINAL_HANDOFF_MAX_BYTES,
-				sharedCap(
-					outputs.map((output) => Buffer.byteLength(output, "utf8")),
-					COMBINED_HANDOFF_MAX_BYTES - Buffer.byteLength(summary + overhead),
-				),
+	const maxBytes = Math.max(
+		MIN_SHARE_BYTES,
+		Math.min(
+			FINAL_HANDOFF_MAX_BYTES,
+			sharedCap(
+				outputs.map((output) => Buffer.byteLength(output, "utf8")),
+				COMBINED_HANDOFF_MAX_BYTES - Buffer.byteLength(summary + overhead),
 			),
 		),
-	};
+	);
 	return (
-		summary + outputs.map((output, i) => `### Result ${i + 1}\n\n${boundWithSpill(output, bounds, spill)}`).join("\n\n")
+		summary +
+		outputs.map((output, i) => `### Result ${i + 1}\n\n${boundWithSpill(output, maxBytes, spill)}`).join("\n\n")
 	);
 }
