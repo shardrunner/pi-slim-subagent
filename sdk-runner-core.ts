@@ -4,8 +4,13 @@ import * as path from "node:path";
 import type { PromptOptions } from "@earendil-works/pi-coding-agent";
 import type { ChildModel, ThinkingLevel } from "./models.ts";
 
-export const DEFAULT_TIMEOUT_SECONDS = 1500;
-export const MAX_TIMEOUT_SECONDS = 3300;
+/** Every task gets the same deadline; the model cannot change it. */
+export const DEFAULT_TIMEOUT_SECONDS = 3300;
+export const MAX_TIMEOUT_SECONDS = DEFAULT_TIMEOUT_SECONDS;
+/** A child that emits no event for this long is interrupted. */
+export const STALL_TIMEOUT_SECONDS = 1200;
+/** How long an interrupted child gets to write its status report. */
+export const STATUS_REPORT_SECONDS = 120;
 export const DEFAULT_STREAMING_UPDATE_DELAY_MS = 16;
 export const DEFAULT_CLEANUP_GRACE_MS = 2_000;
 export const RETAINED_MESSAGES_MAX_BYTES = 64 * 1024;
@@ -97,6 +102,21 @@ export function normalizeTimeoutSeconds(value: number | undefined): number {
 		);
 	}
 	return timeout;
+}
+
+export function normalizeStallSeconds(value: number | undefined): number {
+	const stall = value ?? STALL_TIMEOUT_SECONDS;
+	if (!Number.isFinite(stall) || stall < 0) throw new Error("stallSeconds must be a finite non-negative number");
+	return stall;
+}
+
+/** What an interrupted child is asked, in the same session, before its result is returned. */
+export function statusReportPrompt(cause: "timedOut" | "stalled", seconds: number): string {
+	const reason =
+		cause === "stalled"
+			? `nothing happened for ${seconds} seconds, so the running step was cancelled`
+			: `the task passed its ${seconds} second limit`;
+	return `You were interrupted: ${reason}. Do not call any more tools. Reply now with a short status report for the agent that delegated this task: what is done, what is not, which files you changed, and what you were doing when interrupted.`;
 }
 
 export function normalizeDispatchTimeoutSeconds(value: number | undefined): number {
@@ -330,6 +350,8 @@ export interface SdkTaskObserver {
 	}): void;
 	appendOutput(delta: string): void;
 	appendTrace?(entry: string): void;
+	/** The live child session, once it exists, for viewing and steering the run. */
+	attachSession?(session: SessionLike): void;
 }
 
 export interface SdkTaskRequest {
@@ -338,13 +360,17 @@ export interface SdkTaskRequest {
 	cwd: string;
 	thinkingLevel?: ThinkingLevel;
 	timeoutSeconds?: number;
+	/** Seconds without any child event before the run is interrupted; 0 disables. Default: STALL_TIMEOUT_SECONDS. */
+	stallSeconds?: number;
+	/** Seconds an interrupted child gets for its status report; 0 skips it. Default: STATUS_REPORT_SECONDS. */
+	reportSeconds?: number;
 	signal?: AbortSignal;
 	observer?: SdkTaskObserver;
 	/** Internal only: an existing child session to prompt again instead of creating one. */
 	session?: SessionLike;
 }
 
-export type SdkCancellationCause = "aborted" | "timedOut";
+export type SdkCancellationCause = "aborted" | "timedOut" | "stalled";
 
 export interface SdkTimerApi {
 	setTimeout(callback: () => void, delayMs: number): unknown;
@@ -356,6 +382,8 @@ export interface SdkTaskCancellation {
 	readonly cancellation: Promise<SdkCancellationCause>;
 	readonly cleanupErrors: readonly string[];
 	request(cause: SdkCancellationCause): Promise<void>;
+	/** Record child activity, restarting the stall countdown. */
+	touch(): void;
 	attachSession(session: SessionLike): void;
 	waitForAbort(): Promise<void>;
 	disposeSession(session: SessionLike): Promise<void>;
@@ -368,10 +396,13 @@ const SYSTEM_TIMER_API: SdkTimerApi = {
 };
 
 export function createSdkTaskCancellation(
-	request: Pick<SdkTaskRequest, "signal" | "timeoutSeconds">,
+	request: Pick<SdkTaskRequest, "signal" | "timeoutSeconds" | "stallSeconds">,
 	timerApi: SdkTimerApi = SYSTEM_TIMER_API,
 ): SdkTaskCancellation {
 	const timeoutSeconds = normalizeTimeoutSeconds(request.timeoutSeconds);
+	const stallMs = normalizeStallSeconds(request.stallSeconds) * 1000;
+	let lastActivityAt = Date.now();
+	let stallTimer: ReturnType<typeof setTimeout> | undefined;
 	let active = true;
 	let cancellationCause: SdkCancellationCause | undefined;
 	let attachedSession: SessionLike | undefined;
@@ -442,6 +473,17 @@ export function createSdkTaskCancellation(
 		}
 	}
 
+	// Activity only moves a timestamp; the timer re-arms for the remainder when it fires.
+	const armStallTimer = (delayMs: number): void => {
+		stallTimer = setTimeout(() => {
+			const remainingMs = lastActivityAt + stallMs - Date.now();
+			if (remainingMs > 0) armStallTimer(remainingMs);
+			else void requestCancellation("stalled");
+		}, delayMs);
+		stallTimer.unref();
+	};
+	if (!cancellationCause && stallMs > 0) armStallTimer(stallMs);
+
 	const attachSession = (session: SessionLike): void => {
 		if (attachedSession && attachedSession !== session) {
 			throw new Error("A task cancellation state cannot manage multiple sessions");
@@ -455,6 +497,7 @@ export function createSdkTaskCancellation(
 	const cleanup = (): void => {
 		if (!active) return;
 		active = false;
+		clearTimeout(stallTimer);
 		if (timerScheduled) {
 			timerScheduled = false;
 			const handle = timerHandle;
@@ -499,6 +542,9 @@ export function createSdkTaskCancellation(
 		cancellation,
 		cleanupErrors,
 		request: requestCancellation,
+		touch: () => {
+			lastActivityAt = Date.now();
+		},
 		attachSession,
 		waitForAbort,
 		disposeSession,
@@ -526,6 +572,8 @@ export interface SdkTaskResult {
 	/** Internal only: the live child session, which the caller now owns. Usable once `settlement`, if any, resolves. */
 	session?: SessionLike;
 	timedOut: boolean;
+	/** Set when the run was interrupted for inactivity: the stall limit that passed. `timedOut` is then true too. */
+	stalledAfterSeconds?: number;
 	aborted: boolean;
 	timing: SdkTiming;
 }
@@ -791,8 +839,63 @@ export async function collectSdkTask(
 		else result.errorMessage = undefined;
 	};
 
+	/** A short, single-line hint of what a tool call is doing: its command, path or first text argument. */
+	const describeToolArgs = (args: unknown): string => {
+		if (!args || typeof args !== "object") return "";
+		const values = args as Record<string, unknown>;
+		const value = [values.command, values.path, values.file_path, ...Object.values(values)].find(
+			(candidate): candidate is string => typeof candidate === "string" && candidate.trim().length > 0,
+		);
+		if (value === undefined) return "";
+		const line = value.trim().split("\n", 1)[0];
+		return ` — ${line.length > 120 ? `${line.slice(0, 120)}…` : line}`;
+	};
+
+	/** Give a child interrupted by a deadline one bounded turn to say where it stopped. */
+	const requestStatusReport = async (cause: "timedOut" | "stalled") => {
+		const reportSeconds = request.reportSeconds ?? STATUS_REPORT_SECONDS;
+		if (reportSeconds <= 0 || request.signal?.aborted) return;
+		// The interrupted turn must have stopped before the session can take another prompt.
+		if (!(await settlesWithin(cancellation!.waitForAbort(), cleanupGraceMs))) return;
+		appendTrace("interrupted; status report requested");
+		const limitSeconds =
+			cause === "stalled"
+				? normalizeStallSeconds(request.stallSeconds)
+				: normalizeTimeoutSeconds(request.timeoutSeconds);
+		const report = Promise.resolve()
+			.then(() =>
+				session.prompt(statusReportPrompt(cause, limitSeconds), {
+					preflightResult: (disposition) => {
+						if (disposition !== "started") throw new Error(`Status report prompt was ${disposition}`);
+					},
+				}),
+			)
+			.catch((error: unknown) => diagnose(`status report: ${errorText(error)}`));
+		let timer: ReturnType<typeof setTimeout> | undefined;
+		let onAbort: (() => void) | undefined;
+		const stop = new Promise<"stop">((resolve) => {
+			timer = setTimeout(() => resolve("stop"), reportSeconds * 1000);
+			onAbort = () => resolve("stop");
+			request.signal?.addEventListener("abort", onAbort, { once: true });
+		});
+		try {
+			if ((await Promise.race([report.then(() => "done" as const), stop])) === "done") return;
+			const stopped = Promise.all([
+				report,
+				Promise.resolve()
+					.then(() => session.abort())
+					.catch((error: unknown) => diagnose(`status report abort: ${errorText(error)}`)),
+			]);
+			if (!(await settlesWithin(stopped, cleanupGraceMs))) pendingPrompt = stopped;
+		} finally {
+			clearTimeout(timer);
+			if (onAbort) request.signal?.removeEventListener("abort", onAbort);
+		}
+	};
+
 	const handleEvent = (event: AgentSessionEvent) => {
 		if (closed) return;
+		cancellation?.touch();
 		recordFirstEvent();
 
 		if (event.type === "tool_execution_start" || event.type === "tool_execution_update") {
@@ -908,15 +1011,11 @@ export async function collectSdkTask(
 				maxBytes: 128,
 				maxLines: 1,
 			});
-			const action =
-				event.type === "tool_execution_start"
-					? "started"
-					: event.type === "tool_execution_update"
-						? "updated"
-						: event.isError === true
-							? "failed"
-							: "completed";
-			appendTrace(`tool ${action}: ${toolName}`);
+			// Output updates arrive many times per call and say nothing new, so only the start and end are traced.
+			if (event.type === "tool_execution_start")
+				appendTrace(`tool started: ${toolName}${describeToolArgs(event.args)}`);
+			else if (event.type === "tool_execution_end")
+				appendTrace(`tool ${event.isError === true ? "failed" : "completed"}: ${toolName}`);
 			const progress: SdkProgress = {
 				type: event.type,
 				...(typeof event.toolCallId === "string" ? { toolCallId: event.toolCallId } : {}),
@@ -934,6 +1033,11 @@ export async function collectSdkTask(
 		cancellation = options.cancellation ?? createSdkTaskCancellation(request, options.timerApi);
 		cancellation.attachSession(session);
 		unsubscribe = session.subscribe(handleEvent);
+		try {
+			request.observer?.attachSession?.(session);
+		} catch (error: unknown) {
+			observerError ??= error;
+		}
 		observeEvent({ phase: "provider" });
 		if (cancellation.cause) {
 			/* Do not start an already cancelled prompt. */
@@ -959,7 +1063,11 @@ export async function collectSdkTask(
 				]);
 				if (outcome === "cancelled" && !(await settlesWithin(prompt, cleanupGraceMs))) {
 					pendingPrompt = prompt;
-				} else await prompt;
+				} else {
+					await prompt;
+					const cause = cancellation.cause;
+					if (outcome === "cancelled" && cause !== undefined && cause !== "aborted") await requestStatusReport(cause);
+				}
 			} finally {
 				flushStreamingUpdate();
 				result.timing.completionMs ??= Math.max(0, now() - promptStartedAt);
@@ -1007,9 +1115,10 @@ export async function collectSdkTask(
 	if (cancellation?.cause === "aborted") {
 		result.aborted = true;
 		result.timedOut = false;
-	} else if (cancellation?.cause === "timedOut") {
+	} else if (cancellation?.cause === "timedOut" || cancellation?.cause === "stalled") {
 		result.aborted = false;
 		result.timedOut = true;
+		if (cancellation.cause === "stalled") result.stalledAfterSeconds = normalizeStallSeconds(request.stallSeconds);
 	}
 	if (primaryError !== undefined) {
 		if (!result.errorMessage) result.errorMessage = errorText(primaryError);

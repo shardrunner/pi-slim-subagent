@@ -29,7 +29,7 @@ import {
 	COMBINED_HANDOFF_MAX_BYTES,
 	DEFAULT_TIMEOUT_SECONDS,
 	FINAL_HANDOFF_MAX_BYTES,
-	MAX_TIMEOUT_SECONDS,
+	STALL_TIMEOUT_SECONDS,
 	validateChildCwd,
 } from "./sdk-runner-core.ts";
 import { ActiveRunRegistry, type RunSnapshot } from "./run-registry.ts";
@@ -120,6 +120,7 @@ function sanitizeResultForDetails(result: SingleResult): SubagentResultDetails {
 		model: result.model === undefined ? undefined : boundIdentifier(result.model),
 		stopReason: result.stopReason === undefined ? undefined : boundIdentifier(result.stopReason),
 		timedOut: result.timedOut,
+		...(result.stalledAfterSeconds === undefined ? {} : { stalledAfterSeconds: result.stalledAfterSeconds }),
 		aborted: result.aborted,
 		timeoutSeconds: result.timeoutSeconds,
 		timing: { ...result.timing },
@@ -139,14 +140,6 @@ function sanitizeResultForDetails(result: SingleResult): SubagentResultDetails {
 		...(result.resumeId === undefined ? {} : { resumeId: result.resumeId }),
 	};
 }
-
-export const TimeoutSeconds = Type.Optional(
-	Type.Number({
-		exclusiveMinimum: 0,
-		maximum: MAX_TIMEOUT_SECONDS,
-		description: `Task timeout in seconds. Default: ${DEFAULT_TIMEOUT_SECONDS}; must be finite and positive.`,
-	}),
-);
 
 export const ThinkingLevelParam = Type.Optional(
 	Type.Unsafe<ThinkingLevel>({
@@ -175,7 +168,6 @@ export const TaskItem = Type.Object({
 	task: Type.String({ description: "Task to delegate" }),
 	resume: ResumeParam,
 	thinkingLevel: ThinkingLevelParam,
-	timeoutSeconds: TimeoutSeconds,
 });
 
 export const SubagentParams = Type.Object({
@@ -191,7 +183,6 @@ export const SubagentParams = Type.Object({
 		Type.Array(TaskItem, { description: "Array of {task, model or resume} for parallel execution" }),
 	),
 	thinkingLevel: ThinkingLevelParam,
-	timeoutSeconds: TimeoutSeconds,
 });
 
 interface DispatchItem {
@@ -199,7 +190,13 @@ interface DispatchItem {
 	task: string;
 	resume?: string;
 	thinkingLevel?: SingleAgentRunRequest["thinkingLevel"];
+}
+
+/** Overrides of the fixed limits, read at each dispatch. Only tests set them. */
+export interface SubagentLimits {
 	timeoutSeconds?: number;
+	stallSeconds?: number;
+	reportSeconds?: number;
 }
 
 /** A validated dispatch: a new child with its resolved model, or a checked-out session to prompt again. */
@@ -220,7 +217,7 @@ function enabledModels(ctx: ExtensionContext): readonly ChildModel[] {
 		: ctx.modelRegistry.getAvailable();
 }
 
-export default function (pi: ExtensionAPI, sdkServices = createLazySdkRunnerServices()) {
+export default function (pi: ExtensionAPI, sdkServices = createLazySdkRunnerServices(), limits: SubagentLimits = {}) {
 	const runRegistry = new ActiveRunRegistry();
 	const sessions = new ResumableSessions();
 
@@ -234,9 +231,7 @@ export default function (pi: ExtensionAPI, sdkServices = createLazySdkRunnerServ
 		const fresh = items.map((item) => {
 			if (item.resume !== undefined) {
 				if (item.model !== undefined || item.thinkingLevel !== undefined) {
-					throw new Error(
-						"A resumed subagent keeps its model and thinkingLevel; pass only resume, task and timeoutSeconds",
-					);
+					throw new Error("A resumed subagent keeps its model and thinkingLevel; pass only resume and task");
 				}
 				return undefined;
 			}
@@ -254,7 +249,8 @@ export default function (pi: ExtensionAPI, sdkServices = createLazySdkRunnerServ
 		const prepared: PreparedItem[] = [];
 		try {
 			items.forEach((item, index) => {
-				const { task, timeoutSeconds } = item;
+				const { task } = item;
+				const { timeoutSeconds } = limits;
 				const started = fresh[index];
 				if (started) prepared.push({ ...started, task, timeoutSeconds });
 				else prepared.push({ ...sessions.checkout(item.resume!), task, timeoutSeconds, resumeId: item.resume });
@@ -335,13 +331,21 @@ export default function (pi: ExtensionAPI, sdkServices = createLazySdkRunnerServ
 	});
 
 	pi.registerCommand("agents", {
-		description: "List active subagents or inspect one run without using model tokens",
+		description: "List active subagents, inspect one run, or cancel one with: /agents cancel <run-id>",
 		handler: async (args, ctx) => {
 			const requestedId = args.trim();
 			const now = Date.now();
 			try {
+				const [verb, cancelId, ...rest] = requestedId.split(/\s+/);
+				if (verb === "cancel") {
+					if (!cancelId || rest.length > 0) throw new Error("Usage: /agents cancel <run-id>");
+					const run = runRegistry.get(cancelId);
+					runRegistry.cancel(run.runId);
+					ctx.ui.notify(`Cancelling subagent ${run.runId.slice(0, 8)}; the rest of its batch keeps running.`, "info");
+					return;
+				}
 				if (requestedId) {
-					if (/\s/.test(requestedId)) throw new Error("Usage: /agents [run-id]");
+					if (/\s/.test(requestedId)) throw new Error("Usage: /agents [run-id] | /agents cancel <run-id>");
 					const run = runRegistry.get(requestedId);
 					const lines = formatRunDetails(run, now);
 					if (ctx.mode === "tui") await ctx.ui.select(`Subagent ${run.runId.slice(0, 8)} — Esc to close`, lines);
@@ -380,6 +384,7 @@ export default function (pi: ExtensionAPI, sdkServices = createLazySdkRunnerServ
 			"Use narrow, focused work packages with clear instructions. Avoid running expensive operations, such as builds, in parallel.",
 			"Each result carries a subagent id; pass it as resume (in place of model) with a new task to continue that subagent with its context, within an hour of its last use.",
 			`A final handoff over ${FINAL_HANDOFF_MAX_BYTES} bytes, or the largest ones in a parallel batch over ${COMBINED_HANDOFF_MAX_BYTES} bytes, is truncated, with the full text saved to a file named in the output.`,
+			`A subagent that runs past ${DEFAULT_TIMEOUT_SECONDS / 60} minutes, or shows no activity for ${STALL_TIMEOUT_SECONDS / 60} minutes, is interrupted and asked for a status report, which is returned as its failed result; resume it or start a narrower task.`,
 			"Omit optional parameters to use their defaults.",
 		].join(" "),
 		parameters: SubagentParams,
@@ -409,6 +414,8 @@ export default function (pi: ExtensionAPI, sdkServices = createLazySdkRunnerServ
 				sdkServices: async () => ({ ...(await sdkServices()), parentModelRegistry: ctx.modelRegistry }),
 				runRegistry,
 				signal,
+				stallSeconds: limits.stallSeconds,
+				reportSeconds: limits.reportSeconds,
 			};
 			if (params.tasks && params.tasks.length > 0) {
 				const tasks = prepare(params.tasks, ctx, params);
@@ -423,7 +430,6 @@ export default function (pi: ExtensionAPI, sdkServices = createLazySdkRunnerServ
 				const results = await runParallel({
 					...context,
 					tasks,
-					topLevelTimeoutSeconds: params.timeoutSeconds,
 					onUpdate: onUpdate
 						? (currentResults) => {
 								const running = currentResults.filter((r) => r.state === "queued" || r.state === "running").length;

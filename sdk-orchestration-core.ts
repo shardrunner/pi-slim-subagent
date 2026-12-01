@@ -39,6 +39,8 @@ export interface SingleResult {
 	errorMessage?: string;
 	cleanupError?: string;
 	timedOut: boolean;
+	/** Set when the child was interrupted for inactivity: the stall limit that passed. */
+	stalledAfterSeconds?: number;
 	aborted: boolean;
 	timeoutSeconds: number;
 	timing: SdkTiming;
@@ -75,7 +77,12 @@ export interface SubagentRunRegistry {
 		task: string;
 		timeoutSeconds: number;
 		thinkingLevel?: ThinkingLevel;
-	}): SdkTaskObserver & { readonly runId: string; finish(): void };
+	}): SdkTaskObserver & {
+		readonly runId: string;
+		/** Aborts when the operator cancels this one run. */
+		readonly signal?: AbortSignal;
+		finish(): void;
+	};
 }
 
 export interface OrchestrationContext {
@@ -86,6 +93,9 @@ export interface OrchestrationContext {
 	runTask?: SdkTaskRunner;
 	runRegistry?: SubagentRunRegistry;
 	scheduler?: RunScheduler;
+	/** Overrides of the fixed stall and status-report limits, for tests. */
+	stallSeconds?: number;
+	reportSeconds?: number;
 }
 
 export type SingleResultUpdateCallback = (result: SingleResult) => void;
@@ -170,6 +180,7 @@ function adaptSdkResult(model: ChildModel, task: string, timeoutSeconds: number,
 		errorMessage: result.errorMessage,
 		cleanupError: result.cleanupError,
 		timedOut: result.timedOut,
+		...(result.stalledAfterSeconds === undefined ? {} : { stalledAfterSeconds: result.stalledAfterSeconds }),
 		aborted: result.aborted,
 		timeoutSeconds,
 		timing: result.timing,
@@ -218,7 +229,13 @@ export async function runSingleAgent(
 				cwd: context.cwd,
 				thinkingLevel,
 				timeoutSeconds,
-				signal: context.signal,
+				stallSeconds: context.stallSeconds,
+				reportSeconds: context.reportSeconds,
+				// The parent's abort stops every child; the run's own signal stops only this one.
+				signal:
+					activeRun?.signal === undefined
+						? context.signal
+						: AbortSignal.any([activeRun.signal, ...(context.signal ? [context.signal] : [])]),
 				...(request.session === undefined ? {} : { session: request.session }),
 				...(activeRun === undefined ? {} : { observer: activeRun }),
 			};
@@ -339,8 +356,12 @@ function formatSeconds(milliseconds: number): string {
 }
 
 export function formatResultStatus(
-	result: Pick<SingleResult, "timedOut" | "aborted" | "timeoutSeconds" | "stopReason" | "exitCode">,
+	result: Pick<
+		SingleResult,
+		"timedOut" | "stalledAfterSeconds" | "aborted" | "timeoutSeconds" | "stopReason" | "exitCode"
+	>,
 ): string | undefined {
+	if (result.stalledAfterSeconds !== undefined) return `stalled: no activity for ${result.stalledAfterSeconds}s`;
 	if (result.timedOut) return `timed out after ${result.timeoutSeconds}s`;
 	if (result.aborted) return "aborted";
 	if (result.stopReason && result.stopReason !== "stop" && result.stopReason !== "end") return result.stopReason;

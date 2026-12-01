@@ -10,6 +10,7 @@ import {
 	createEmptyUsage,
 	createSdkTaskCancellation,
 	disableSkills,
+	normalizeStallSeconds,
 	normalizeTimeoutSeconds,
 } from "./sdk-runner-core.ts";
 import { modelReference, type ThinkingLevel } from "./models.ts";
@@ -128,7 +129,7 @@ function setupFailure(
 ): SdkTaskResult {
 	const cause = cancellation?.cause;
 	const aborted = cause === "aborted" || (cause === undefined && (request.signal?.aborted ?? false));
-	const timedOut = cause === "timedOut";
+	const timedOut = cause === "timedOut" || cause === "stalled";
 	return {
 		exitCode: 1,
 		messages: [],
@@ -137,6 +138,7 @@ function setupFailure(
 		...(error === undefined ? {} : { errorMessage: errorText(error) }),
 		stopReason: timedOut ? "timeout" : aborted ? "aborted" : "error",
 		timedOut,
+		...(cause === "stalled" ? { stalledAfterSeconds: normalizeStallSeconds(request.stallSeconds) } : {}),
 		aborted,
 		timing: {
 			setupMs,
@@ -288,6 +290,7 @@ async function runSdkTaskImpl(
 	observeServiceSource(services);
 	try {
 		normalizeTimeoutSeconds(request.timeoutSeconds);
+		normalizeStallSeconds(request.stallSeconds);
 	} catch (error: unknown) {
 		return setupFailure(startedAt, 0, error, request, undefined, now);
 	}

@@ -159,7 +159,8 @@ test(
 				scopedModels: [{ model: faux.getModel() }],
 				modelRegistry: { getAvailable: () => [], getRegisteredNativeProvider: () => undefined },
 			} as unknown as ExtensionToolContext;
-			register(pi, async () => ({ modelRuntime }));
+			const limits: { timeoutSeconds?: number; stallSeconds?: number } = {};
+			register(pi, async () => ({ modelRuntime }), limits);
 			for (const name of ["load_subagents", "subagent"]) {
 				assert.equal(tools.get(name)!.exposure, "model-only");
 			}
@@ -193,14 +194,7 @@ test(
 			const theme = { fg: (_color: string, text: string) => text, bold: (text: string) => text } as Theme;
 			assert.doesNotThrow(() => tools.get("subagent")!.renderCall!({}, theme, {} as never).render(80));
 			const schema = tools.get("subagent")!.parameters as { properties: Record<string, unknown> };
-			assert.deepEqual(Object.keys(schema.properties).sort(), [
-				"model",
-				"resume",
-				"task",
-				"tasks",
-				"thinkingLevel",
-				"timeoutSeconds",
-			]);
+			assert.deepEqual(Object.keys(schema.properties).sort(), ["model", "resume", "task", "tasks", "thinkingLevel"]);
 
 			const parentTranscripts = readdirSync(root, { recursive: true, encoding: "utf8" }).filter((file) =>
 				file.endsWith(".jsonl"),
@@ -356,7 +350,9 @@ test(
 			faux.setResponses([
 				() => new Promise((resolve) => (finishSlowReply = () => resolve(fauxAssistantMessage("too late")))),
 			]);
-			const slow = await invoke("subagent", { model: "faux", task: "Take your time", timeoutSeconds: 0.05 });
+			limits.timeoutSeconds = 0.05;
+			const slow = await invoke("subagent", { model: "faux", task: "Take your time" });
+			delete limits.timeoutSeconds;
 			assert.equal(slow.isError, true);
 			assert.equal((slow.details as any).results[0].timedOut, true);
 			const slowId = (slow.details as any).results[0].resumeId;
@@ -374,6 +370,24 @@ test(
 				}
 			}
 			assert.match(JSON.stringify(recovered.content), /recovered/);
+
+			// A child that goes quiet is interrupted, and its status report comes back as the failed result.
+			faux.setResponses([
+				(_context, options) =>
+					new Promise((_resolve, reject) =>
+						options?.signal?.addEventListener("abort", () => reject(new Error("provider aborted"))),
+					),
+				fauxAssistantMessage("report: halfway through"),
+			]);
+			limits.stallSeconds = 0.05;
+			const stalled = await invoke("subagent", { model: "faux", task: "Go quiet" });
+			delete limits.stallSeconds;
+			assert.equal(stalled.isError, true);
+			assert.equal((stalled.details as any).results[0].stalledAfterSeconds, 0.05);
+			assert.match(
+				JSON.stringify(stalled.content),
+				/Agent stalled: no activity for 0\.05s: report: halfway through.*Subagent id: [a-f0-9]{6}/,
+			);
 
 			// Nothing about a child is written to disk, and a reload drops every session.
 			assert.deepEqual(transcripts(), parentTranscripts);

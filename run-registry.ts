@@ -1,5 +1,6 @@
 import { randomUUID } from "node:crypto";
 import type { ThinkingLevel } from "./models.ts";
+import type { SessionLike } from "./sdk-runner-core.ts";
 
 export const RUN_TAIL_MAX_BYTES = 32 * 1024;
 export const RUN_TAIL_MAX_LINES = 200;
@@ -41,10 +42,15 @@ interface RunRecord {
 export interface RunSnapshot extends RunRecord {
 	status: RunStatus;
 	tail: string;
+	/** The live child session, once setup has produced it. */
+	session?: SessionLike;
 }
 
 export interface ActiveRunHandle {
 	readonly runId: string;
+	/** Aborts when this run is cancelled on its own. */
+	readonly signal: AbortSignal;
+	attachSession(session: SessionLike): void;
 	observeEvent(update: RunEventUpdate): void;
 	appendOutput(delta: string): void;
 	appendTrace(entry: string): void;
@@ -62,6 +68,8 @@ interface OwnedRun {
 	snapshot: RunRecord;
 	tail: string;
 	finished: boolean;
+	session?: SessionLike;
+	abort: AbortController;
 }
 
 function sanitizeVisibleText(value: string): string {
@@ -140,11 +148,16 @@ export class ActiveRunRegistry {
 			},
 			tail: "",
 			finished: false,
+			abort: new AbortController(),
 		};
 		this.owned.set(runId, owned);
 
 		return {
 			runId,
+			signal: owned.abort.signal,
+			attachSession: (session) => {
+				owned.session = session;
+			},
 			observeEvent: (update) => {
 				if (owned.finished) return;
 				owned.snapshot.lastEventAt = this.now();
@@ -194,6 +207,12 @@ export class ActiveRunRegistry {
 		return matches[0];
 	}
 
+	/** Stop one run and leave the rest of its batch alone. It stays listed until the child has actually stopped. */
+	cancel(runIdPrefix: string): void {
+		const { runId } = this.get(runIdPrefix);
+		this.owned.get(runId)!.abort.abort();
+	}
+
 	shutdown(options: { preserveActive?: boolean } = {}): void {
 		this.closed = true;
 		if (options.preserveActive) return;
@@ -205,12 +224,14 @@ export class ActiveRunRegistry {
 			...owned.snapshot,
 			status: "active",
 			tail: owned.tail,
+			...(owned.session === undefined ? {} : { session: owned.session }),
 		};
 	}
 
 	private finishOwned(owned: OwnedRun): void {
 		if (owned.finished) return;
 		owned.finished = true;
+		owned.session = undefined;
 		this.owned.delete(owned.snapshot.runId);
 	}
 }

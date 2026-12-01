@@ -1,4 +1,5 @@
 import { RunScheduler } from "./scheduler.ts";
+import { ActiveRunRegistry } from "./run-registry.ts";
 import { mkdtempSync, mkdirSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
@@ -161,7 +162,7 @@ test("rejects Pi-helper executable and wrapped-script lookalikes", () => {
 
 test("normalizes internal timeouts while dispatches enforce a finite positive bound", () => {
 	assert.equal(normalizeTimeoutSeconds(0), 0);
-	assert.equal(normalizeDispatchTimeoutSeconds(undefined), 1500);
+	assert.equal(normalizeDispatchTimeoutSeconds(undefined), 3300);
 	assert.equal(normalizeDispatchTimeoutSeconds(0.2), 0.2);
 	assert.equal(normalizeDispatchTimeoutSeconds(45), 45);
 	assert.equal(normalizeDispatchTimeoutSeconds(3300), 3300);
@@ -172,7 +173,7 @@ test("normalizes internal timeouts while dispatches enforce a finite positive bo
 });
 
 test("selects item timeout before top-level timeout and rejects disabled deadlines", () => {
-	assert.equal(selectTimeoutSeconds(undefined, undefined), 1500);
+	assert.equal(selectTimeoutSeconds(undefined, undefined), 3300);
 	assert.equal(selectTimeoutSeconds(undefined, 30), 30);
 	assert.equal(selectTimeoutSeconds(7, 30), 7);
 	assert.throws(() => selectTimeoutSeconds(0, 30), /positive/);
@@ -561,7 +562,7 @@ test("collects finalized assistant messages and streams text deltas", async () =
 	assert.equal(session.disposeCalls, 0);
 });
 
-test("reports bounded reasoning, tool, and assistant activity without exposing private thinking", async () => {
+test("traces reasoning, tool calls with what they act on, and assistant activity without private thinking", async () => {
 	const session = new FakeSession();
 	const events: Array<{ phase: string; toolName?: string; clearTool?: boolean }> = [];
 	const output: string[] = [];
@@ -577,7 +578,8 @@ test("reports bounded reasoning, tool, and assistant activity without exposing p
 			type: "message_update",
 			assistantMessageEvent: { type: "text_delta", delta: "visible" },
 		});
-		session.emit({ type: "tool_execution_start", toolName: "read", toolCallId: "call-1", args: { path: "/secret" } });
+		session.emit({ type: "tool_execution_start", toolName: "read", toolCallId: "call-1", args: { path: "/src/a.ts" } });
+		session.emit({ type: "tool_execution_update", toolName: "read", toolCallId: "call-1", partialResult: {} });
 		session.emit({ type: "tool_execution_end", toolName: "read", toolCallId: "call-1", result: { secret: true } });
 		session.emit({ type: "agent_end", messages: [] });
 	};
@@ -600,16 +602,16 @@ test("reports bounded reasoning, tool, and assistant activity without exposing p
 		true,
 	);
 	assert.equal(
-		traces.some((entry) => entry === "tool started: read"),
+		traces.some((entry) => entry === "tool started: read — /src/a.ts"),
 		true,
 	);
+	assert.doesNotMatch(traces.join("\n"), /updated/);
 	assert.equal(
 		traces.some((entry) => entry === "tool completed: read"),
 		true,
 	);
 	assert.equal(traces.join("\n").includes("private reasoning"), false);
 	assert.deepEqual(result.trace, traces);
-	assert.doesNotMatch(traces.join("\n"), /secret/);
 	assert.equal(
 		events.some((event) => event.phase === "tool" && event.toolName === "read"),
 		true,
@@ -915,20 +917,99 @@ test("cooperatively aborts a running prompt and cleans up the parent listener", 
 	}
 });
 
-test("aborts once at the deadline and reports a timeout", async () => {
+/** A session whose task prompt hangs until aborted and whose next prompt is answered by `report`. */
+function interruptibleSession(report: (session: FakeSession) => Promise<void>): FakeSession {
 	const session = new FakeSession();
-	let releasePrompt: (() => void) | undefined;
-	session.promptImpl = () => new Promise<void>((resolve) => (releasePrompt = resolve));
-	session.abortImpl = async () => releasePrompt?.();
+	let release: (() => void) | undefined;
+	session.promptImpl = (text) =>
+		text.startsWith("Task:") ? new Promise<void>((resolve) => (release = resolve)) : report(session);
+	session.abortImpl = async () => release?.();
+	return session;
+}
+
+async function replyWith(session: FakeSession, text: string): Promise<void> {
+	session.emit({ type: "message_start", message: { role: "assistant", content: [] } });
+	session.emit({
+		type: "message_end",
+		message: { role: "assistant", content: [{ type: "text", text }], stopReason: "stop" },
+	});
+}
+
+test("aborts once at the deadline and returns the child's status report as a timeout", async () => {
+	const session = interruptibleSession((s) => replyWith(s, "half done: wrote a.ts"));
 
 	const result = await collectSdkTask(request({ timeoutSeconds: 0.01 }), session);
 
 	assert.equal(session.abortCalls, 1);
+	assert.match(session.promptCalls[1], /interrupted: the task passed its 0\.01 second limit.*status report/);
+	assert.deepEqual(result.messages.at(-1)?.content, [{ type: "text", text: "half done: wrote a.ts" }]);
+	assert.equal(result.errorMessage, undefined);
 	assert.equal(result.timedOut, true);
+	assert.equal(result.stalledAfterSeconds, undefined);
 	assert.equal(result.aborted, false);
 	assert.equal(result.stopReason, "timeout");
 	assert.equal(result.exitCode, 1);
 	assert.equal(session.disposeCalls, 0);
+});
+
+test("interrupts a child that emits nothing for the stall limit and asks for a report", async () => {
+	const session = interruptibleSession((s) => replyWith(s, "was waiting on the build"));
+
+	const result = await collectSdkTask(request({ stallSeconds: 0.03 }), session);
+
+	assert.match(session.promptCalls[1], /nothing happened for 0\.03 seconds/);
+	assert.equal(result.timedOut, true);
+	assert.equal(result.stalledAfterSeconds, 0.03);
+	assert.equal(formatResultStatus({ ...result, timeoutSeconds: 3300 }), "stalled: no activity for 0.03s");
+	assert.deepEqual(result.messages.at(-1)?.content, [{ type: "text", text: "was waiting on the build" }]);
+});
+
+test("does not treat a slow child that keeps emitting events as stalled", async () => {
+	const session = new FakeSession();
+	session.promptImpl = async () => {
+		for (let i = 0; i < 8; i++) {
+			await new Promise((resolve) => setTimeout(resolve, 15));
+			session.emit({ type: "tool_execution_update", toolName: "bash", toolCallId: "call-1" });
+		}
+	};
+
+	const result = await collectSdkTask(request({ stallSeconds: 0.06 }), session);
+
+	assert.equal(result.timedOut, false);
+	assert.equal(session.abortCalls, 0);
+	assert.equal(result.exitCode, 0);
+});
+
+test("aborts a status report that overruns its own limit and still returns the timeout", async () => {
+	let releaseReport: (() => void) | undefined;
+	const session = interruptibleSession(() => new Promise<void>((resolve) => (releaseReport = resolve)));
+	const abortTask = session.abortImpl!;
+	session.abortImpl = async () => {
+		await abortTask();
+		releaseReport?.();
+	};
+
+	const result = await collectSdkTask(request({ timeoutSeconds: 0.01, reportSeconds: 0.02 }), session);
+
+	assert.equal(session.promptCalls.length, 2);
+	assert.equal(session.abortCalls, 2);
+	assert.equal(result.timedOut, true);
+	assert.equal(result.settlement, undefined);
+});
+
+test("asks for no status report after a parent abort or when reports are disabled", async () => {
+	const controller = new AbortController();
+	const aborted = interruptibleSession((s) => replyWith(s, "unwanted"));
+	const pending = collectSdkTask(request({ signal: controller.signal }), aborted);
+	await new Promise((resolve) => setTimeout(resolve, 5));
+	controller.abort();
+	assert.equal((await pending).aborted, true);
+	assert.equal(aborted.promptCalls.length, 1);
+
+	const disabled = interruptibleSession((s) => replyWith(s, "unwanted"));
+	const result = await collectSdkTask(request({ timeoutSeconds: 0.01, reportSeconds: 0 }), disabled);
+	assert.equal(result.timedOut, true);
+	assert.equal(disabled.promptCalls.length, 1);
 });
 
 test("does not create a deadline when timeoutSeconds is zero", async () => {
@@ -1565,10 +1646,7 @@ test("hands the child session back to the caller without disposing it", async ()
 });
 
 test("keeps a timed-out or failed child session once it has settled", async () => {
-	const timedOut = new FakeSession();
-	let finishPrompt!: () => void;
-	timedOut.promptImpl = () => new Promise<void>((resolve) => (finishPrompt = resolve));
-	timedOut.abortImpl = async () => finishPrompt();
+	const timedOut = interruptibleSession(async () => {});
 	const timeoutResult = await collectSdkTask(request({ timeoutSeconds: 0.01 }), timedOut);
 	assert.equal(timeoutResult.timedOut, true);
 	assert.equal(timeoutResult.session, timedOut);
@@ -1920,6 +1998,37 @@ test("parallel awaits active runner cleanup after parent cancellation", async ()
 	for (const release of releases) release();
 	await running;
 	assert.equal(settledCount, 4);
+});
+
+test("cancelling one run stops only that child of a parallel batch", async () => {
+	const registry = new ActiveRunRegistry();
+	const started = deferred<void>();
+	let startedCount = 0;
+	const releases = new Map<string, () => void>();
+	const running = runParallel({
+		tasks: ["stuck", "fine"].map((task) => ({ model: childModel(task), task })),
+		cwd: "/parent",
+		sdkServices: {} as SdkRunnerServices,
+		runRegistry: registry,
+		runTask: (request) =>
+			new Promise<SdkTaskResult>((resolve) => {
+				releases.set(request.task, () => resolve(sdkResult(`${request.task} done`)));
+				request.signal?.addEventListener("abort", () =>
+					resolve(sdkResult("partial", { aborted: true, stopReason: "aborted", exitCode: 1 })),
+				);
+				if (++startedCount === 2) started.resolve();
+			}),
+	});
+
+	await started.promise;
+	const stuck = registry.list().find((run) => run.taskPreview === "stuck")!;
+	registry.cancel(stuck.runId.slice(0, 8));
+	releases.get("fine")!();
+	const [cancelled, finished] = await running;
+
+	assert.equal(cancelled.state, "cancelled");
+	assert.equal(finished.state, "succeeded");
+	assert.deepEqual(registry.list(), []);
 });
 
 function runSingleAgent(...args: Parameters<typeof corerunSingleAgent>): ReturnType<typeof corerunSingleAgent> {
