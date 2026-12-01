@@ -169,9 +169,6 @@ export class ActiveRunRegistry {
 			runId,
 			signal: owned.abort.signal,
 			attachSession: (session, control) => {
-				if (owned.finished) return;
-				owned.unsubscribe?.();
-				owned.partialResults.clear();
 				owned.session = session;
 				owned.control = control;
 				owned.unsubscribe = session.subscribe((event) => {

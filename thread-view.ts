@@ -263,13 +263,11 @@ export class ThreadView implements Component, Focusable {
 	}
 
 	#showPartial(id: string, partialResult: unknown): void {
+		const tool = this.#tools.get(id);
+		if (!tool) return;
 		const partial = (partialResult ?? {}) as { content?: unknown; details?: unknown };
-		this.#tools
-			.get(id)
-			?.updateResult(
-				{ content: Array.isArray(partial.content) ? partial.content : [], details: partial.details, isError: false },
-				true,
-			);
+		const content = Array.isArray(partial.content) ? partial.content : [];
+		tool.updateResult({ content, details: partial.details, isError: false }, true);
 	}
 
 	/** The same event handling as pi's main thread, reduced to what a child session emits. */
