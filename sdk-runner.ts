@@ -13,7 +13,7 @@ import {
 	normalizeStallSeconds,
 	normalizeTimeoutSeconds,
 } from "./sdk-runner-core.ts";
-import { isThinkingLevel, modelReference } from "./models.ts";
+import { modelReference } from "./models.ts";
 import type {
 	AgentSession,
 	SdkRunnerServices as CoreSdkRunnerServices,
@@ -357,8 +357,6 @@ async function runSdkTaskImpl(
 	}
 
 	const session = setupOutcome.session;
-	const thinkingLevel = (session as unknown as { thinkingLevel?: unknown } | undefined)?.thinkingLevel;
-	if (isThinkingLevel(thinkingLevel)) request.observer?.observeEvent({ phase: "setup", thinkingLevel });
 	try {
 		cancellation.attachSession(session);
 	} catch (error: unknown) {

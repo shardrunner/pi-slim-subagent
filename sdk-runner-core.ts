@@ -691,9 +691,6 @@ export async function collectSdkTask(
 	const startedAt = options.startedAt ?? now();
 	const setupMs = options.setupMs ?? 0;
 	const result = createTaskResult(startedAt, setupMs, now);
-	// The session's live level: the requested one, or the settings default when none was requested or it was resumed.
-	const sessionThinkingLevel = (session as { thinkingLevel?: unknown }).thinkingLevel;
-	if (isThinkingLevel(sessionThinkingLevel)) result.thinkingLevel = sessionThinkingLevel;
 	const timerApi = options.timerApi ?? SYSTEM_TIMER_API;
 	const streamingUpdateDelayMs = options.streamingUpdateDelayMs ?? DEFAULT_STREAMING_UPDATE_DELAY_MS;
 	let closed = false;
@@ -748,6 +745,13 @@ export async function collectSdkTask(
 			observerError ??= error;
 		}
 	};
+
+	// The session's live level: the requested one, or the settings default when none was requested or it was resumed.
+	const thinkingLevel = (session as { thinkingLevel?: unknown }).thinkingLevel;
+	if (isThinkingLevel(thinkingLevel)) {
+		result.thinkingLevel = thinkingLevel;
+		observeEvent({ phase: "setup", thinkingLevel });
+	}
 
 	const appendObservedOutput = (delta: string) => {
 		try {

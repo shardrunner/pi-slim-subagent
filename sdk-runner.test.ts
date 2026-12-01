@@ -612,6 +612,20 @@ test("reports latest context size while accumulating billable usage", async () =
 	assert.equal(result.usage.contextTokens, 24);
 });
 
+test("reports the session's live thinking level to the result and the run observer", async () => {
+	const session = Object.assign(new FakeSession(), { thinkingLevel: "medium" });
+	const observed: unknown[] = [];
+	const result = await collectSdkTask(
+		request({
+			observer: { observeEvent: (update) => observed.push(update.thinkingLevel), appendOutput: () => {} },
+		}),
+		session,
+	);
+
+	assert.equal(result.thinkingLevel, "medium");
+	assert.equal(observed[0], "medium");
+});
+
 test("coalesces cumulative text updates and flushes the latest text before completion", async () => {
 	const session = new FakeSession();
 	const updates: SdkTaskUpdate[] = [];
