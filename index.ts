@@ -2,27 +2,21 @@
  * Subagent tools - Delegate tasks to specialized agents.
  *
  * Of this extension's tools, only load_subagents is active at startup. It enables the compact tool
- * for one fresh user-scoped dispatch and the advanced tool for single, parallel, continuation,
- * project-agent, and override requests.
- * Each dispatch starts a fresh in-process SDK session by default. Only an explicit advanced continuation
- * reuses context.
+ * for one user-scoped dispatch and the advanced tool for single, parallel, project-agent, and
+ * override requests.
+ * Each dispatch starts a fresh in-process SDK session and returns a subagent id. Passing that id
+ * as `resume` prompts the same session again while it is still held in memory.
  */
 
-import { lstatSync } from "node:fs";
 import type { AgentToolResult } from "@earendil-works/pi-agent-core";
 import { StringEnum } from "@earendil-works/pi-ai";
-import {
-	CONFIG_DIR_NAME,
-	type ExtensionAPI,
-	type ExtensionContext,
-	getAgentDir,
-} from "@earendil-works/pi-coding-agent";
+import { CONFIG_DIR_NAME, type ExtensionAPI, type ExtensionContext } from "@earendil-works/pi-coding-agent";
 import { Text } from "@earendil-works/pi-tui";
 import { renderCompactDispatchResult, renderAdvancedDispatchResult } from "./renderers.ts";
 import { boundFinalHandoffWithSpill, formatParallelHandoff, getHandoffText } from "./handoffs.ts";
 import { Type } from "typebox";
-import { type AgentConfig, type AgentScope, discoverAgents, discoverUserAgents, formatAgentList } from "./agents.ts";
-import { buildImplementReviewWorkflowPrompt, createImplementReviewThreadNames } from "./implement-review.ts";
+import { type AgentScope, discoverAgents, discoverUserAgents, formatAgentList } from "./agents.ts";
+import { buildImplementReviewWorkflowPrompt } from "./implement-review.ts";
 import { createLazySdkRunnerServices } from "./sdk-runner.ts";
 import {
 	formatResultStatus,
@@ -30,7 +24,6 @@ import {
 	isFailedResult,
 	runParallel,
 	runSingleAgent,
-	selectThinkingLevel,
 	selectTimeoutSeconds,
 	type ParallelItemInput,
 	type SingleResult,
@@ -54,23 +47,7 @@ import {
 	validateChildCwd,
 } from "./sdk-runner-core.ts";
 import { ActiveRunRegistry, type RunSnapshot } from "./run-registry.ts";
-import {
-	assertContinuationIdentity,
-	canonicalizeContinuationAgentIdentity,
-	ContinuationIdentityError,
-	ContinuationLock,
-	continuationFailure,
-	continuationRootDirectory,
-	ensureContinuationDirectories,
-	findLatestContinuationRecord,
-	MAX_CONTINUATION_THREAD_BYTES,
-	parseContinuationRecord,
-	validateContinuationChildPath,
-	validateContinuationThread,
-	type ContinuationAction,
-	type ContinuationRecord,
-} from "./continuation.ts";
-import type { SdkContinuationTarget } from "./sdk-runner-core.ts";
+import { ResumableSessions, type ResumableSession } from "./resumable-sessions.ts";
 import { reconcileDynamicallyLoadedTools } from "./tool-activation.ts";
 import {
 	ADVANCED_SUBAGENT_LOADER_TOOL_NAME,
@@ -120,28 +97,17 @@ function formatRunDetails(run: RunSnapshot, now: number): string[] {
 	return lines;
 }
 
-interface ParsedContinuationParam {
-	action: ContinuationAction;
-	thread: string;
-}
-
-function parseContinuationParam(value: unknown): ParsedContinuationParam {
-	if (!value || typeof value !== "object" || Array.isArray(value)) {
-		throw new Error("Continuation must be an object");
-	}
-	const action = (value as { action?: unknown }).action;
-	if (action !== "create" && action !== "resume") {
-		throw new Error('Continuation action must be "create" or "resume"');
-	}
-	return {
-		action,
-		thread: validateContinuationThread((value as { thread?: unknown }).thread),
-	};
-}
-
 export type SubagentResultDetails = Omit<
 	SingleResult,
-	"messages" | "stderr" | "cleanupError" | "streamingText" | "task" | "errorMessage" | "continuation" | "settlement"
+	| "messages"
+	| "stderr"
+	| "cleanupError"
+	| "streamingText"
+	| "fullOutput"
+	| "task"
+	| "errorMessage"
+	| "resumable"
+	| "settlement"
 > & {
 	task: string;
 	toolCalls: string[];
@@ -152,7 +118,6 @@ export interface SubagentDetails {
 	agentScope: AgentScope;
 	projectAgentsDir: string | null;
 	results: SubagentResultDetails[];
-	continuation?: ContinuationRecord;
 	elapsedMs?: number;
 }
 
@@ -187,10 +152,6 @@ function sanitizeTraceForDetails(trace: readonly string[]): string[] {
 	return retained;
 }
 
-function sanitizeContinuationForDetails(continuation: ContinuationRecord): ContinuationRecord {
-	return parseContinuationRecord(continuation);
-}
-
 function sanitizeResultForDetails(result: SingleResult): SubagentResultDetails {
 	const boundIdentifier = (value: string): string =>
 		boundText(value, { maxBytes: DETAILS_IDENTIFIER_MAX_BYTES, maxLines: 1 });
@@ -221,6 +182,7 @@ function sanitizeResultForDetails(result: SingleResult): SubagentResultDetails {
 						...(result.progress.isError === undefined ? {} : { isError: result.progress.isError }),
 					},
 		toolCalls: collectToolCallNames(result),
+		...(result.resumeId === undefined ? {} : { resumeId: result.resumeId }),
 	};
 }
 
@@ -239,24 +201,19 @@ export const ThinkingLevelParam = Type.Optional(
 	}),
 );
 
+const ResumeParam = Type.Optional(
+	Type.String({
+		description: "Subagent id from an earlier result; continues that subagent instead of starting one. Replaces agent.",
+	}),
+);
+
 export const TaskItem = Type.Object({
-	agent: Type.String({ description: "Name of the agent to invoke" }),
+	agent: Type.Optional(Type.String({ description: "Name of the agent to invoke" })),
 	task: Type.String({ description: "Task to delegate to the agent" }),
+	resume: ResumeParam,
 	cwd: Type.Optional(Type.String({ description: "Working directory for the child SDK session" })),
 	thinkingLevel: ThinkingLevelParam,
 	timeoutSeconds: TimeoutSeconds,
-});
-
-export const ContinuationParam = Type.Object({
-	action: StringEnum(["create", "resume"] as const, {
-		description: "Create or resume a named single-agent continuation",
-	}),
-	thread: Type.String({
-		minLength: 1,
-		maxLength: MAX_CONTINUATION_THREAD_BYTES,
-		pattern: "^[A-Za-z][A-Za-z0-9_-]*$",
-		description: "Bounded ASCII continuation thread identifier",
-	}),
 });
 
 const AgentScopeSchema = StringEnum(["user", "project", "both"] as const, {
@@ -265,21 +222,35 @@ const AgentScopeSchema = StringEnum(["user", "project", "both"] as const, {
 });
 
 const CompactSubagentParams = Type.Object({
-	agent: Type.String({ description: "Name of the user-scoped agent to invoke" }),
+	agent: Type.Optional(Type.String({ description: "Name of the user-scoped agent to invoke" })),
 	task: Type.String({ description: "Task to delegate" }),
+	resume: ResumeParam,
 	cwd: Type.Optional(Type.String({ description: "Working directory; omit to inherit the parent cwd" })),
 });
 
 export const SubagentParams = Type.Object({
 	agent: Type.Optional(Type.String({ description: "Name of the agent to invoke (for single mode)" })),
 	task: Type.Optional(Type.String({ description: "Task to delegate (for single mode)" })),
+	resume: ResumeParam,
 	tasks: Type.Optional(Type.Array(TaskItem, { description: "Array of {agent, task} for parallel execution" })),
 	thinkingLevel: ThinkingLevelParam,
 	timeoutSeconds: TimeoutSeconds,
 	agentScope: Type.Optional(AgentScopeSchema),
 	cwd: Type.Optional(Type.String({ description: "Working directory for the child SDK session (single mode)" })),
-	continuation: Type.Optional(ContinuationParam),
 });
+
+interface DispatchItem {
+	agent?: string;
+	task: string;
+	resume?: string;
+	cwd?: string;
+	thinkingLevel?: ParallelItemInput["thinkingLevel"];
+}
+
+/** Append the id after bounding, so a truncated handoff can still be resumed. */
+function withSubagentId(text: string, result: SingleResult): string {
+	return result.resumeId === undefined ? text : `${text}\n\n[Subagent id: ${result.resumeId}]`;
+}
 
 function reportDiscoveryWarnings(warnings: string[], ctx: ExtensionContext): void {
 	if (!warnings.length) return;
@@ -296,7 +267,44 @@ function assertAgentScopeTrusted(agentScope: AgentScope, projectTrusted: boolean
 
 export default function (pi: ExtensionAPI, sdkServices = createLazySdkRunnerServices()) {
 	const runRegistry = new ActiveRunRegistry();
-	const continuationLock = new ContinuationLock();
+	const sessions = new ResumableSessions();
+
+	/** Check out every resumed session up front, so a bad id fails the call before anything runs. */
+	const checkoutResumes = (items: readonly DispatchItem[]): Array<ResumableSession | undefined> => {
+		const checkedOut: Array<ResumableSession | undefined> = [];
+		try {
+			for (const item of items) {
+				if (item.resume === undefined) {
+					if (!item.agent) throw new Error("Provide agent for a new subagent, or resume for an earlier one");
+					checkedOut.push(undefined);
+					continue;
+				}
+				const entry = sessions.checkout(item.resume);
+				checkedOut.push(entry);
+				if (item.agent !== undefined && item.agent !== entry.agent.name) {
+					throw new Error(`Subagent "${item.resume}" is agent "${entry.agent.name}", not "${item.agent}"`);
+				}
+				if (item.cwd !== undefined || item.thinkingLevel !== undefined) {
+					throw new Error(
+						"A resumed subagent keeps its cwd and thinkingLevel; pass only resume, task and timeoutSeconds",
+					);
+				}
+			}
+		} catch (error: unknown) {
+			checkedOut.forEach((entry, index) => entry && sessions.put(entry, items[index].resume));
+			throw error;
+		}
+		return checkedOut;
+	};
+
+	/** Hand each child session back to the store; a resumed one that did not survive is dropped. */
+	const settleResumes = (results: readonly SingleResult[], items: readonly DispatchItem[]): void => {
+		results.forEach((result, index) => {
+			const resumedId = items[index].resume;
+			if (result.resumable !== undefined) result.resumeId = sessions.put(result.resumable, resumedId);
+			else if (resumedId !== undefined) sessions.forget(resumedId);
+		});
+	};
 	const catalogWarnings: string[] = [];
 	const userAgentCatalog = formatAgentList(
 		discoverUserAgents((warning) => catalogWarnings.push(warning)),
@@ -309,6 +317,7 @@ export default function (pi: ExtensionAPI, sdkServices = createLazySdkRunnerServ
 	pi.on("session_shutdown", () => {
 		// Timed-out work can still be settling after its tool result has returned.
 		runRegistry.shutdown({ preserveActive: true });
+		sessions.shutdown();
 	});
 
 	const reconcileDispatchTools = (ctx: ExtensionContext): void => {
@@ -337,7 +346,7 @@ export default function (pi: ExtensionAPI, sdkServices = createLazySdkRunnerServ
 		exposure: "model-only",
 		label: "Subagent",
 		description: [
-			"Delegate one fresh task to a user-scoped subagent.",
+			"Delegate one task to a user-scoped subagent. The result ends with a subagent id; pass it as resume with a new task to continue that subagent with its context, within an hour of its last use.",
 			`Available agents: ${catalogText}.`,
 			SUBAGENT_DISPATCH_GUIDANCE,
 			"Omit cwd to inherit the parent working directory.",
@@ -366,14 +375,16 @@ export default function (pi: ExtensionAPI, sdkServices = createLazySdkRunnerServ
 				results: results.map(sanitizeResultForDetails),
 				...(elapsedMs === undefined ? {} : { elapsedMs }),
 			});
+			const [resume] = checkoutResumes([params]);
 			const startedAt = performance.now();
 			const result = await runSingleAgent(
-				{ defaultCwd, agents, sdkServices, runRegistry, signal },
+				{ defaultCwd, agents, sdkServices, runRegistry, signal, keepSessions: true },
 				{
-					agentName: params.agent!,
-					task: params.task!,
+					agentName: resume?.agent.name ?? params.agent!,
+					task: params.task,
 					cwd,
 					timeoutSeconds: selectTimeoutSeconds(undefined, undefined),
+					resume,
 				},
 				onUpdate
 					? (currentResult) =>
@@ -388,6 +399,7 @@ export default function (pi: ExtensionAPI, sdkServices = createLazySdkRunnerServ
 							})
 					: undefined,
 			);
+			settleResumes([result], [params]);
 			const elapsedMs = performance.now() - startedAt;
 			const output =
 				getHandoffText(result) + (isFailedResult(result) && warnings.length ? `\n${warnings.join("\n")}` : "");
@@ -395,8 +407,11 @@ export default function (pi: ExtensionAPI, sdkServices = createLazySdkRunnerServ
 				content: [
 					{
 						type: "text",
-						text: boundFinalHandoffWithSpill(
-							isFailedResult(result) ? `Agent ${formatResultStatus(result) || "failed"}: ${output}` : output,
+						text: withSubagentId(
+							boundFinalHandoffWithSpill(
+								isFailedResult(result) ? `Agent ${formatResultStatus(result) || "failed"}: ${output}` : output,
+							),
+							result,
 						),
 					},
 				],
@@ -410,7 +425,7 @@ export default function (pi: ExtensionAPI, sdkServices = createLazySdkRunnerServ
 			const task = args.task ?? "";
 			const preview = task.length > 60 ? `${task.slice(0, 60)}...` : task;
 			return new Text(
-				`${theme.fg("toolTitle", theme.bold("subagent "))}${theme.fg("accent", args.agent ?? "…")}\n  ${theme.fg("dim", preview)}`,
+				`${theme.fg("toolTitle", theme.bold("subagent "))}${theme.fg("accent", args.agent ?? (args.resume ? `resume ${args.resume}` : "…"))}\n  ${theme.fg("dim", preview)}`,
 				0,
 				0,
 			);
@@ -426,7 +441,7 @@ export default function (pi: ExtensionAPI, sdkServices = createLazySdkRunnerServ
 		exposure: "model-only",
 		label: "Load Subagents",
 		description:
-			"Enable subagent delegation (single, parallel, continuation) for this session. Call before delegating work to a subagent.",
+			"Enable subagent delegation (single, parallel, resume) for this session. Call before delegating work to a subagent.",
 		promptSnippet: "Subagents available on demand: call load_subagents to enable delegation.",
 		parameters: Type.Object({}),
 		async execute() {
@@ -443,7 +458,7 @@ export default function (pi: ExtensionAPI, sdkServices = createLazySdkRunnerServ
 				content: [
 					{
 						type: "text",
-						text: `Enabled ${added.join(" and ")}. Available agents: ${catalogText}. Use subagent for one fresh task; use subagent_advanced for parallel, continuation, project-local, or override behavior.`,
+						text: `Enabled ${added.join(" and ")}. Available agents: ${catalogText}. Use subagent for one task; use subagent_advanced for parallel, project-local, or override behavior.`,
 					},
 				],
 				details: { added },
@@ -452,7 +467,7 @@ export default function (pi: ExtensionAPI, sdkServices = createLazySdkRunnerServ
 	});
 
 	pi.registerCommand("implement-review", {
-		description: "Guide one persistent implementor and code-reviewer workflow (model-coordinated)",
+		description: "Guide one resumed implementor and code-reviewer workflow (model-coordinated)",
 		handler: async (args, ctx) => {
 			try {
 				const configured = new Set(
@@ -462,7 +477,7 @@ export default function (pi: ExtensionAPI, sdkServices = createLazySdkRunnerServ
 					if (!configured.has(name))
 						throw new Error(`Missing workflow agent "${name}"; install or configure its definition first`);
 				}
-				const prompt = buildImplementReviewWorkflowPrompt(args, createImplementReviewThreadNames());
+				const prompt = buildImplementReviewWorkflowPrompt(args);
 				if (ctx.isIdle()) pi.sendUserMessage(prompt);
 				else pi.sendUserMessage(prompt, { deliverAs: "followUp" });
 			} catch (error: unknown) {
@@ -519,7 +534,7 @@ export default function (pi: ExtensionAPI, sdkServices = createLazySdkRunnerServ
 		label: "Subagent Advanced",
 		description: [
 			"Delegate tasks to subagents: single (agent + task) or parallel (tasks).",
-			"Dispatches are fresh unless a single-mode continuation is created or resumed.",
+			"Each result carries a subagent id; pass it as resume (in place of agent) with a new task to continue that subagent with its context, within an hour of its last use.",
 			`A final handoff over ${FINAL_HANDOFF_MAX_LINES} lines or ${FINAL_HANDOFF_MAX_BYTES} bytes, or the largest ones in a parallel batch over ${COMBINED_HANDOFF_MAX_LINES} lines or ${COMBINED_HANDOFF_MAX_BYTES} bytes, is truncated, with the full text saved to a file named in the output.`,
 			"Omit optional parameters to use their defaults.",
 		].join(" "),
@@ -547,95 +562,15 @@ export default function (pi: ExtensionAPI, sdkServices = createLazySdkRunnerServ
 
 			if ("chain" in params) throw new Error("Chain mode is no longer supported");
 			const hasTasks = (params.tasks?.length ?? 0) > 0;
-			const hasSingle = Boolean(params.agent && params.task);
+			const hasSingle = Boolean((params.agent || params.resume) && params.task);
 			const modeCount = Number(hasTasks) + Number(hasSingle);
 			if (modeCount !== 1) {
 				throw new Error("Provide exactly one subagent mode: single or parallel");
 			}
 
-			const hasContinuation = params.continuation !== undefined;
-			if (hasContinuation && (!hasSingle || modeCount !== 1)) {
-				throw new Error("Continuation is only supported for top-level agent + task mode");
-			}
-
-			let continuationPreparation:
-				| {
-						parentSessionId: string;
-						thread: string;
-						action: ContinuationAction;
-						selectedAgent: AgentConfig;
-						cwd: string;
-						parentScopedDirectory: string;
-				  }
-				| undefined;
-			if (hasContinuation) {
-				const continuation = parseContinuationParam(params.continuation);
-				const selectedAgent = agents.find((candidate) => candidate.name === params.agent);
-				if (!selectedAgent) {
-					throw new Error(
-						boundModelVisibleContent(
-							`Unknown agent for continuation: "${params.agent}"\n${discovery.warnings.join("\n")}`,
-						),
-					);
-				}
-				try {
-					selectedAgent.filePath = canonicalizeContinuationAgentIdentity(selectedAgent).filePath;
-				} catch {
-					throw continuationFailure("preparation");
-				}
-
-				let parentSessionFile: string | undefined;
-				try {
-					parentSessionFile = ctx.sessionManager.getSessionFile();
-				} catch {
-					throw continuationFailure("preparation");
-				}
-				if (typeof parentSessionFile !== "string") {
-					throw continuationFailure("preparation");
-				}
-				let parentStats;
-				try {
-					parentStats = lstatSync(parentSessionFile);
-				} catch {
-					throw continuationFailure("preparation");
-				}
-				if (parentStats.isSymbolicLink() || !parentStats.isFile()) {
-					throw continuationFailure("preparation");
-				}
-
-				let parentSessionId: string;
-				try {
-					parentSessionId = ctx.sessionManager.getSessionId();
-				} catch {
-					throw continuationFailure("preparation");
-				}
-				let directories;
-				try {
-					directories = ensureContinuationDirectories(continuationRootDirectory(getAgentDir()), parentSessionId);
-				} catch {
-					throw continuationFailure("preparation");
-				}
-				let cwd: string;
-				try {
-					cwd = validateRequestedCwd(params.cwd);
-				} catch {
-					throw continuationFailure("preparation");
-				}
-				continuationPreparation = {
-					parentSessionId,
-					thread: continuation.thread,
-					action: continuation.action,
-					selectedAgent,
-					cwd,
-					parentScopedDirectory: directories.parentDirectory,
-				};
-			}
-
 			const makeDetails =
 				(mode: "single" | "parallel") =>
-				(results: SingleResult[], elapsedMs?: number, includeContinuation = false): SubagentDetails => {
-					const continuation =
-						includeContinuation && mode === "single" && results.length === 1 ? results[0]?.continuation : undefined;
+				(results: SingleResult[], elapsedMs?: number): SubagentDetails => {
 					return {
 						mode,
 						agentScope,
@@ -647,7 +582,6 @@ export default function (pi: ExtensionAPI, sdkServices = createLazySdkRunnerServ
 										maxLines: 1,
 									}),
 						results: results.map(sanitizeResultForDetails),
-						...(continuation === undefined ? {} : { continuation: sanitizeContinuationForDetails(continuation) }),
 						...(elapsedMs === undefined ? {} : { elapsedMs }),
 					};
 				};
@@ -659,111 +593,41 @@ export default function (pi: ExtensionAPI, sdkServices = createLazySdkRunnerServ
 					content: [
 						{
 							type: "text",
-							text: boundFinalHandoffWithSpill(
-								isError ? `Agent ${formatResultStatus(result) || "failed"}: ${output}` : output,
+							text: withSubagentId(
+								boundFinalHandoffWithSpill(
+									isError ? `Agent ${formatResultStatus(result) || "failed"}: ${output}` : output,
+								),
+								result,
 							),
 						},
 					],
 					isError,
-					details: makeDetails("single")([result], elapsedMs, !isError),
+					details: makeDetails("single")([result], elapsedMs),
 					usage: aggregateNestedUsage([result.usage]),
 				};
 			};
 
-			if (continuationPreparation !== undefined) {
-				const preparation = continuationPreparation;
-				let settlement: Promise<void> | undefined;
-				return await continuationLock.run(
-					preparation.parentSessionId,
-					preparation.thread,
-					async () => {
-						let lookup;
-						try {
-							lookup = findLatestContinuationRecord(
-								ctx.sessionManager.getBranch(),
-								preparation.thread,
-								preparation.parentSessionId,
-							);
-						} catch {
-							throw continuationFailure("validation");
-						}
-
-						let continuationTarget: SdkContinuationTarget;
-						if (preparation.action === "create") {
-							if (lookup.kind === "current") {
-								throw new Error(`Continuation thread already exists on this parent: ${preparation.thread}`);
-							}
-							continuationTarget = {
-								action: "create",
-								thread: preparation.thread,
-								parentSessionId: preparation.parentSessionId,
-								parentScopedDirectory: preparation.parentScopedDirectory,
-							};
-						} else {
-							if (lookup.kind === "none") {
-								throw new Error(`Continuation thread does not exist on this parent: ${preparation.thread}`);
-							}
-							if (lookup.kind === "foreign") {
-								throw new Error(`Continuation thread belongs to a different parent: ${preparation.thread}`);
-							}
-							try {
-								assertContinuationIdentity(lookup.record, { agent: preparation.selectedAgent, cwd: preparation.cwd });
-							} catch (error: unknown) {
-								if (error instanceof ContinuationIdentityError) throw error;
-								throw continuationFailure("validation");
-							}
-							try {
-								validateContinuationChildPath(lookup.record.childSessionFile, preparation.parentScopedDirectory);
-							} catch {
-								throw continuationFailure("validation");
-							}
-							continuationTarget = {
-								action: "resume",
-								parentScopedDirectory: preparation.parentScopedDirectory,
-								record: lookup.record,
-							};
-						}
-
-						const startedAt = performance.now();
-						const dispatch = () =>
-							runSingleAgent(
-								{ defaultCwd, agents, sdkServices, runRegistry, signal },
-								{
-									agentName: params.agent!,
-									task: params.task!,
-									cwd: preparation.cwd,
-									thinkingLevel: selectThinkingLevel(undefined, params.thinkingLevel),
-									timeoutSeconds: selectTimeoutSeconds(undefined, params.timeoutSeconds),
-									continuation: continuationTarget,
-								},
-								onUpdate
-									? (currentResult) =>
-											onUpdate({
-												content: [
-													{
-														type: "text",
-														text: boundModelVisibleContent(getCurrentOutput(currentResult) || "(running...)"),
-													},
-												],
-												details: makeDetails("single")([currentResult], performance.now() - startedAt),
-											})
-									: undefined,
-							);
-						const result = await dispatch();
-						settlement = result.settlement;
-						const elapsedMs = performance.now() - startedAt;
-						return finalizeSingleResult(result, elapsedMs);
-					},
-					() => settlement,
-				);
-			}
-
 			if (params.tasks && params.tasks.length > 0) {
 				const startedAt = performance.now();
-				const tasks: ParallelItemInput[] = params.tasks.map((item) => ({
-					...item,
-					cwd: validateRequestedCwd(item.cwd),
-				}));
+				const resumes = checkoutResumes(params.tasks);
+				let tasks: ParallelItemInput[];
+				try {
+					tasks = params.tasks.map((item, index) => {
+						const resume = resumes[index];
+						return resume === undefined
+							? {
+									agent: item.agent!,
+									task: item.task,
+									cwd: validateRequestedCwd(item.cwd),
+									thinkingLevel: item.thinkingLevel,
+									timeoutSeconds: item.timeoutSeconds,
+								}
+							: { agent: resume.agent.name, task: item.task, timeoutSeconds: item.timeoutSeconds, resume };
+					});
+				} catch (error: unknown) {
+					resumes.forEach((entry, index) => entry && sessions.put(entry, params.tasks![index].resume));
+					throw error;
+				}
 				const results = await runParallel({
 					tasks,
 					topLevelThinkingLevel: params.thinkingLevel,
@@ -773,6 +637,7 @@ export default function (pi: ExtensionAPI, sdkServices = createLazySdkRunnerServ
 					sdkServices,
 					runRegistry,
 					signal,
+					keepSessions: true,
 					onUpdate: onUpdate
 						? (currentResults) => {
 								const running = currentResults.filter((r) => r.state === "queued" || r.state === "running").length;
@@ -789,6 +654,7 @@ export default function (pi: ExtensionAPI, sdkServices = createLazySdkRunnerServ
 							}
 						: undefined,
 				});
+				settleResumes(results, params.tasks);
 				const elapsedMs = performance.now() - startedAt;
 
 				return {
@@ -804,37 +670,41 @@ export default function (pi: ExtensionAPI, sdkServices = createLazySdkRunnerServ
 				};
 			}
 
-			if (params.agent && params.task) {
-				const startedAt = performance.now();
-				const dispatch = () =>
-					runSingleAgent(
-						{ defaultCwd, agents, sdkServices, runRegistry, signal },
-						{
-							agentName: params.agent!,
-							task: params.task!,
-							cwd: validateRequestedCwd(params.cwd),
-							thinkingLevel: selectThinkingLevel(undefined, params.thinkingLevel),
-							timeoutSeconds: selectTimeoutSeconds(undefined, params.timeoutSeconds),
-						},
-						onUpdate
-							? (currentResult) =>
-									onUpdate({
-										content: [
-											{
-												type: "text",
-												text: boundModelVisibleContent(getCurrentOutput(currentResult) || "(running...)"),
-											},
-										],
-										details: makeDetails("single")([currentResult], performance.now() - startedAt),
-									})
-							: undefined,
-					);
-				const result = await dispatch();
-				const elapsedMs = performance.now() - startedAt;
-				return finalizeSingleResult(result, elapsedMs);
+			const single: DispatchItem = { ...params, task: params.task! };
+			const [resume] = checkoutResumes([single]);
+			let cwd: string | undefined;
+			try {
+				cwd = resume === undefined ? validateRequestedCwd(params.cwd) : undefined;
+			} catch (error: unknown) {
+				if (resume) sessions.put(resume, params.resume);
+				throw error;
 			}
-
-			throw new Error("Unreachable subagent dispatch mode");
+			const startedAt = performance.now();
+			const result = await runSingleAgent(
+				{ defaultCwd, agents, sdkServices, runRegistry, signal, keepSessions: true },
+				{
+					agentName: resume?.agent.name ?? params.agent!,
+					task: single.task,
+					cwd,
+					thinkingLevel: params.thinkingLevel,
+					timeoutSeconds: selectTimeoutSeconds(undefined, params.timeoutSeconds),
+					resume,
+				},
+				onUpdate
+					? (currentResult) =>
+							onUpdate({
+								content: [
+									{
+										type: "text",
+										text: boundModelVisibleContent(getCurrentOutput(currentResult) || "(running...)"),
+									},
+								],
+								details: makeDetails("single")([currentResult], performance.now() - startedAt),
+							})
+					: undefined,
+			);
+			settleResumes([result], [single]);
+			return finalizeSingleResult(result, performance.now() - startedAt);
 		},
 
 		renderCall(args, theme, _context) {
@@ -847,12 +717,12 @@ export default function (pi: ExtensionAPI, sdkServices = createLazySdkRunnerServ
 				for (const t of args.tasks.slice(0, 3)) {
 					const task = t.task ?? "";
 					const preview = task.length > 40 ? `${task.slice(0, 40)}...` : task;
-					text += `\n  ${theme.fg("accent", t.agent ?? "…")}${theme.fg("dim", ` ${preview}`)}`;
+					text += `\n  ${theme.fg("accent", t.agent ?? (t.resume ? `resume ${t.resume}` : "…"))}${theme.fg("dim", ` ${preview}`)}`;
 				}
 				if (args.tasks.length > 3) text += `\n  ${theme.fg("muted", `... +${args.tasks.length - 3} more`)}`;
 				return new Text(text, 0, 0);
 			}
-			const agentName = args.agent || "...";
+			const agentName = args.agent || (args.resume ? `resume ${args.resume}` : "...");
 			const preview = args.task ? (args.task.length > 60 ? `${args.task.slice(0, 60)}...` : args.task) : "...";
 			let text =
 				theme.fg("toolTitle", theme.bold("subagent ")) +

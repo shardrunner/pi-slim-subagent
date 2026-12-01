@@ -3,7 +3,6 @@ import * as os from "node:os";
 import * as path from "node:path";
 import type { PromptOptions } from "@earendil-works/pi-coding-agent";
 import type { AgentConfig, ThinkingLevel } from "./agents.ts";
-import type { ContinuationRecord } from "./continuation.ts";
 
 export const DEFAULT_TIMEOUT_SECONDS = 1500;
 export const MAX_TIMEOUT_SECONDS = 7200;
@@ -362,21 +361,6 @@ export interface SdkTaskObserver {
 	appendTrace?(entry: string): void;
 }
 
-export interface SdkContinuationCreateTarget {
-	action: "create";
-	thread: string;
-	parentSessionId: string;
-	parentScopedDirectory: string;
-}
-
-export interface SdkContinuationResumeTarget {
-	action: "resume";
-	parentScopedDirectory: string;
-	record: ContinuationRecord;
-}
-
-export type SdkContinuationTarget = SdkContinuationCreateTarget | SdkContinuationResumeTarget;
-
 export interface SdkTaskRequest {
 	agent: AgentConfig;
 	task: string;
@@ -385,8 +369,10 @@ export interface SdkTaskRequest {
 	timeoutSeconds?: number;
 	signal?: AbortSignal;
 	observer?: SdkTaskObserver;
-	/** Internal only: the parent has already selected and validated this target. */
-	continuation?: SdkContinuationTarget;
+	/** Internal only: an existing child session to prompt again instead of creating one. */
+	session?: SessionLike;
+	/** Internal only: leave a settled session open and return it on the result for a later resume. */
+	keepSession?: boolean;
 }
 
 export type SdkCancellationCause = "aborted" | "timedOut";
@@ -551,15 +537,6 @@ export function createSdkTaskCancellation(
 	};
 }
 
-export interface SdkContinuationSnapshot {
-	sessionId: string;
-	sessionFile: string;
-	leafId: string;
-	cwd: string;
-	/** Canonical agent-definition identity retained only for internal record construction. */
-	agentFilePath?: string;
-}
-
 export interface SdkTaskResult {
 	exitCode: number;
 	/** Sanitized finalized assistant text and tool names; never raw tool results, arguments, or thinking. */
@@ -577,8 +554,8 @@ export interface SdkTaskResult {
 	cleanupError?: string;
 	/** Internal only. Unsettled work retains its scheduler slot and registry. */
 	settlement?: Promise<void>;
-	/** Internal only: a durably committed continuation leaf. */
-	continuation?: SdkContinuationSnapshot;
+	/** Internal only: the live child session, present only when it was kept open for a later resume. */
+	session?: SessionLike;
 	timedOut: boolean;
 	aborted: boolean;
 	timing: SdkTiming;
@@ -1041,10 +1018,15 @@ export async function collectSdkTask(
 			}
 			unsubscribe = undefined;
 		}
+		// A session is kept for resume only once its prompt and any requested abort have settled.
+		let kept = false;
 		const cleanup = async () => {
 			// Never dispose a session while its prompt is still mutating state.
 			if (pendingPrompt) await pendingPrompt.catch(() => undefined);
-			if (cancellation) await cancellation.disposeSession(session);
+			if (request.keepSession && cancellation && !pendingPrompt) {
+				await cancellation.waitForAbort();
+				kept = true;
+			} else if (cancellation) await cancellation.disposeSession(session);
 			else await session.dispose();
 		};
 		const cleanupPromise = cleanup().catch((error: unknown) => {
@@ -1052,8 +1034,11 @@ export async function collectSdkTask(
 		});
 		if (!pendingPrompt && (await settlesWithin(cleanupPromise, cleanupGraceMs))) {
 			if (cancellation) cleanupErrors.push(...cancellation.cleanupErrors);
+			if (kept) result.session = session;
 		} else {
-			result.settlement = cleanupPromise.then(() => {
+			result.settlement = cleanupPromise.then(async () => {
+				// The result already went out without this session, so nothing can resume it.
+				if (kept) await cancellation?.disposeSession(session);
 				for (const error of cancellation?.cleanupErrors ?? []) diagnose(error);
 			});
 			cleanupErrors.push(

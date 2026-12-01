@@ -3,19 +3,6 @@ import type {
 	ModelRuntime,
 	SettingsManager as SettingsManagerType,
 } from "@earendil-works/pi-coding-agent";
-import * as path from "node:path";
-import {
-	assertContinuationIdentity,
-	canonicalizeContinuationAgentIdentity,
-	ContinuationBoundaryError,
-	ContinuationIdentityError,
-	continuationFailure,
-	parseContinuationRecord,
-	validateContinuationAgentIdentity,
-	validateContinuationChildPath,
-	validateContinuationSession,
-	validateSessionAncestry,
-} from "./continuation.ts";
 import {
 	appendAgentSystemPrompt,
 	collectSdkTask,
@@ -91,27 +78,12 @@ export type SdkSessionFactory = (request: SdkTaskRequest, services: SdkRunnerSer
 
 export interface SdkRunnerOptions {
 	createSession?: SdkSessionFactory;
-	/** Deterministic override for reopening a committed continuation child. */
-	openContinuationSession?: (sessionFile: string) => unknown;
 	timerApi?: SdkTimerApi;
 	now?: () => number;
 	streamingUpdateDelayMs?: number;
 	cleanupGraceMs?: number;
 	onCleanupDiagnostic?: (message: string) => void;
 }
-
-interface SdkSessionManager {
-	getSessionId(): string;
-	getCwd(): string;
-	getEntries(): readonly unknown[];
-	getLeafId(): string | null | undefined;
-	getSessionFile(): string | undefined;
-	isPersisted(): boolean;
-	branch(entryId: string): void;
-}
-
-const sessionManagers = new WeakMap<object, SdkSessionManager>();
-const continuationBaselines = new WeakMap<object, string | undefined>();
 
 function isThinkingLevel(value: unknown): value is ThinkingLevel {
 	return (
@@ -127,108 +99,6 @@ function isThinkingLevel(value: unknown): value is ThinkingLevel {
 
 function errorText(error: unknown): string {
 	return error instanceof Error ? error.message : String(error);
-}
-
-function sessionManagerFromSession(session: AgentSession): SdkSessionManager | undefined {
-	const cached = sessionManagers.get(session as unknown as object);
-	if (cached) return cached;
-	const candidate = (session as unknown as { sessionManager?: unknown }).sessionManager;
-	if (!candidate || typeof candidate !== "object") return undefined;
-	const manager = candidate as Partial<SdkSessionManager>;
-	if (
-		typeof manager.getSessionId !== "function" ||
-		typeof manager.getCwd !== "function" ||
-		typeof manager.getEntries !== "function" ||
-		typeof manager.getLeafId !== "function" ||
-		typeof manager.getSessionFile !== "function" ||
-		typeof manager.isPersisted !== "function" ||
-		typeof manager.branch !== "function"
-	) {
-		return undefined;
-	}
-	return manager as SdkSessionManager;
-}
-
-function entryMessage(entry: unknown): Record<string, unknown> | undefined {
-	if (!entry || typeof entry !== "object" || Array.isArray(entry)) return undefined;
-	const message = (entry as { message?: unknown }).message;
-	return message && typeof message === "object" && !Array.isArray(message)
-		? (message as Record<string, unknown>)
-		: undefined;
-}
-
-function messageText(message: Record<string, unknown>): string | undefined {
-	if (typeof message.content === "string") return message.content;
-	if (!Array.isArray(message.content)) return undefined;
-	const text = message.content
-		.filter((part): part is { type: "text"; text: string } =>
-			Boolean(
-				part &&
-					typeof part === "object" &&
-					(part as Record<string, unknown>).type === "text" &&
-					typeof (part as Record<string, unknown>).text === "string",
-			),
-		)
-		.map((part) => part.text)
-		.join("");
-	return text || undefined;
-}
-
-function sessionLineage(entries: readonly unknown[], leafId: string): readonly unknown[] {
-	const byId = new Map<string, Record<string, unknown>>();
-	for (const entry of entries) {
-		if (!entry || typeof entry !== "object" || Array.isArray(entry)) continue;
-		const id = (entry as { id?: unknown }).id;
-		if (typeof id === "string") byId.set(id, entry as Record<string, unknown>);
-	}
-	const lineage: unknown[] = [];
-	const seen = new Set<string>();
-	let current: string | null | undefined = leafId;
-	while (current !== undefined && current !== null) {
-		if (seen.has(current)) throw new Error(`Cycle in child session ancestry at entry: ${current}`);
-		seen.add(current);
-		const entry = byId.get(current);
-		if (!entry) throw new Error(`Missing parent in child session ancestry: ${current}`);
-		lineage.unshift(entry);
-		const parentId = entry.parentId;
-		if (parentId !== undefined && parentId !== null && typeof parentId !== "string") {
-			throw new Error(`Invalid child session parent ID: ${current}`);
-		}
-		current = parentId as string | null | undefined;
-	}
-	return lineage;
-}
-
-function validateContinuationTurnSegment(
-	entries: readonly unknown[],
-	leafId: string,
-	priorLeafId: string | undefined,
-	task: string,
-): void {
-	validateSessionAncestry(entries, leafId);
-	const lineage = sessionLineage(entries, leafId);
-	const priorIndex =
-		priorLeafId === undefined ? -1 : lineage.findIndex((entry) => (entry as { id?: unknown }).id === priorLeafId);
-	if (priorLeafId !== undefined && priorIndex < 0) {
-		throw new Error(`Persisted continuation leaf does not descend from the prior leaf: ${priorLeafId}`);
-	}
-	const segment = lineage.slice(priorIndex + 1);
-	if (segment.length === 0) throw new Error("Persisted continuation leaf is unchanged");
-	const acceptedTask = `Task: ${task}`;
-	const userIndex = segment.findIndex((entry) => {
-		const message = entryMessage(entry);
-		return message?.role === "user" && (messageText(message) === task || messageText(message) === acceptedTask);
-	});
-	if (userIndex < 0) throw new Error("Persisted continuation segment is missing the accepted user task");
-	const assistant = segment.slice(userIndex + 1).some((entry) => {
-		const message = entryMessage(entry);
-		return (
-			message?.role === "assistant" &&
-			(message.stopReason === "stop" || message.stopReason === "end") &&
-			Object.hasOwn(message, "content")
-		);
-	});
-	if (!assistant) throw new Error("Persisted continuation segment is missing a completed assistant message");
 }
 
 function observeServiceSource(source: SdkRunnerServicesSource): void {
@@ -358,7 +228,7 @@ function reportLateCleanupDiagnostic(message: string, sink: (message: string) =>
 		try {
 			defaultCleanupDiagnostic(fallback);
 		} catch {
-			// A replaced console may also throw. Keep the late continuation settled.
+			// A replaced console may also throw. Keep the late cleanup settled.
 			try {
 				process.stderr.write(`[subagent] Late setup cleanup failure: ${fallback}\n`);
 			} catch {
@@ -398,204 +268,12 @@ function throwIfSetupAborted(request: SdkTaskRequest): void {
 	if (request.signal?.aborted) throw new Error("Subagent was aborted");
 }
 
-function acceptedContinuationTurn(result: SdkTaskResult): boolean {
-	return (
-		result.exitCode === 0 &&
-		!result.cleanupError &&
-		!result.aborted &&
-		!result.timedOut &&
-		(result.stopReason === undefined || result.stopReason === "stop" || result.stopReason === "end")
-	);
-}
-
-function addContinuationLocator(locators: Set<string>, value: unknown): void {
-	if (typeof value === "string" && value.length > 0) locators.add(value);
-}
-
-function continuationFailureLocators(request: SdkTaskRequest, session: AgentSession): readonly string[] {
-	const target = request.continuation;
-	if (target === undefined) return [];
-
-	const locators = new Set<string>();
-	addContinuationLocator(locators, target.parentScopedDirectory);
-	if (target.action === "resume") {
-		addContinuationLocator(locators, target.record.childSessionFile);
-		addContinuationLocator(locators, target.record.childSessionId);
-		addContinuationLocator(locators, target.record.childLeafId);
-	}
-
-	const manager = sessionManagerFromSession(session);
-	if (manager) {
-		for (const readLocator of [
-			() => manager.getSessionFile(),
-			() => manager.getSessionId(),
-			() => manager.getLeafId(),
-			() => continuationBaselines.get(manager as unknown as object),
-		]) {
-			try {
-				addContinuationLocator(locators, readLocator());
-			} catch {
-				// Redaction must not change the established cleanup or failure path.
-			}
-		}
-	}
-	return [...locators];
-}
-
-function redactContinuationFailure(request: SdkTaskRequest, session: AgentSession, result: SdkTaskResult): void {
-	if (request.continuation === undefined || acceptedContinuationTurn(result) || result.errorMessage === undefined)
-		return;
-	const modelVisibleError = result.errorMessage;
-	if (continuationFailureLocators(request, session).some((locator) => modelVisibleError.includes(locator))) {
-		result.errorMessage = continuationFailure("commitment").message;
-	}
-}
-
-async function commitContinuation(
-	request: SdkTaskRequest,
-	session: AgentSession,
-	result: SdkTaskResult,
-	openContinuationSession?: (sessionFile: string) => unknown,
-): Promise<void> {
-	const target = request.continuation;
-	if (target === undefined || !acceptedContinuationTurn(result)) return;
-
-	try {
-		const manager = sessionManagerFromSession(session);
-		if (!manager) throw new Error("Continuation session manager is unavailable");
-		if (!manager.isPersisted()) throw new Error("Continuation session manager is not persisted");
-
-		const sessionFile = manager.getSessionFile();
-		if (typeof sessionFile !== "string") throw new Error("Persisted continuation session has no session file");
-		const childFile = validateContinuationChildPath(sessionFile, target.parentScopedDirectory);
-		const parsedTarget = target.action === "resume" ? parseContinuationRecord(target.record) : undefined;
-		if (parsedTarget !== undefined) {
-			const recordedFile = path.resolve(parsedTarget.childSessionFile);
-			if (childFile !== recordedFile) throw new Error("Continuation child session file changed during dispatch");
-		}
-
-		const reopened = openContinuationSession
-			? (openContinuationSession(childFile) as SdkSessionManager)
-			: ((await loadPiCodingAgent()).SessionManager.open(childFile) as SdkSessionManager);
-		const leafId = reopened.getLeafId();
-		if (typeof leafId !== "string" || leafId.length === 0) {
-			throw new Error("Persisted continuation session has no leaf after dispatch");
-		}
-		const sessionId = reopened.getSessionId();
-		const cwd = reopened.getCwd();
-		const entries = reopened.getEntries();
-		const priorLeafId =
-			target.action === "resume" ? parsedTarget?.childLeafId : continuationBaselines.get(manager as unknown as object);
-		if (priorLeafId !== undefined && leafId === priorLeafId) {
-			throw new Error("Persisted continuation leaf is unchanged");
-		}
-		const agent = canonicalizeContinuationAgentIdentity(request.agent);
-		const targetRecord =
-			target.action === "create"
-				? parseContinuationRecord({
-						version: 1,
-						action: "create",
-						thread: target.thread,
-						parentSessionId: target.parentSessionId,
-						childSessionId: sessionId,
-						childSessionFile: childFile,
-						childLeafId: leafId,
-						agent,
-						cwd: request.cwd,
-					})
-				: parseContinuationRecord({
-						...parsedTarget,
-						action: "resume",
-						childSessionId: sessionId,
-						childSessionFile: childFile,
-						childLeafId: leafId,
-						agent,
-						cwd: request.cwd,
-					});
-		validateContinuationSession({ sessionId, cwd, entries }, targetRecord);
-		validateContinuationTurnSegment(entries, leafId, priorLeafId, request.task);
-		result.continuation = {
-			sessionId,
-			sessionFile: childFile,
-			leafId,
-			cwd,
-			agentFilePath: targetRecord.agent.filePath,
-		};
-	} catch (error: unknown) {
-		if (error instanceof ContinuationBoundaryError) throw error;
-		throw continuationFailure("commitment");
-	}
-}
-
 async function createSdkSession(request: SdkTaskRequest, services: SdkRunnerServices): Promise<AgentSession> {
 	const { createAgentSession, getAgentDir, resolveCliModel, SessionManager, SettingsManager } =
 		await loadPiCodingAgent();
 	const agentDir = getAgentDir();
-	let sessionManager: SdkSessionManager;
-	if (request.continuation === undefined) {
-		// Fresh requests must stay ephemeral and must not acquire a session path.
-		sessionManager = SessionManager.inMemory(request.cwd) as SdkSessionManager;
-	} else {
-		let canonicalAgent;
-		try {
-			canonicalAgent = canonicalizeContinuationAgentIdentity(request.agent);
-		} catch {
-			throw continuationFailure("preparation");
-		}
-		// Keep the orchestration result and the SDK request aligned with the persisted identity.
-		request.agent.filePath = canonicalAgent.filePath;
-
-		if (request.continuation.action === "create") {
-			try {
-				sessionManager = SessionManager.create(
-					request.cwd,
-					request.continuation.parentScopedDirectory,
-				) as SdkSessionManager;
-			} catch {
-				throw continuationFailure("preparation");
-			}
-		} else {
-			let record;
-			try {
-				record = parseContinuationRecord(request.continuation.record);
-			} catch {
-				throw continuationFailure("validation");
-			}
-			try {
-				assertContinuationIdentity(record, { agent: canonicalAgent, cwd: request.cwd });
-			} catch (error: unknown) {
-				if (error instanceof ContinuationIdentityError) throw error;
-				throw continuationFailure("validation");
-			}
-			try {
-				const childFile = validateContinuationChildPath(
-					record.childSessionFile,
-					request.continuation.parentScopedDirectory,
-				);
-				const opened = SessionManager.open(childFile) as SdkSessionManager;
-				validateContinuationSession(
-					{
-						sessionId: opened.getSessionId(),
-						cwd: opened.getCwd(),
-						entries: opened.getEntries(),
-					},
-					record,
-				);
-				opened.branch(record.childLeafId);
-				sessionManager = opened;
-			} catch {
-				throw continuationFailure("validation");
-			}
-		}
-	}
-	if (request.continuation !== undefined) {
-		continuationBaselines.set(
-			sessionManager as unknown as object,
-			request.continuation.action === "resume"
-				? request.continuation.record.childLeafId
-				: (sessionManager.getLeafId() ?? undefined),
-		);
-	}
+	// Child sessions stay in memory: nothing about a dispatch is written to disk.
+	const sessionManager = SessionManager.inMemory(request.cwd);
 	const settingsManager = SettingsManager.create(request.cwd, agentDir);
 	const loader = await createChildResourceLoader({
 		cwd: request.cwd,
@@ -626,9 +304,6 @@ async function createSdkSession(request: SdkTaskRequest, services: SdkRunnerServ
 	const { session } = await createAgentSession(
 		sessionOptions as Parameters<PiCodingAgentModule["createAgentSession"]>[0],
 	);
-	const createdSession = session as AgentSession;
-	if (createdSession && typeof createdSession === "object")
-		sessionManagers.set(createdSession as unknown as object, sessionManager);
 	const thinkingLevel = (session as unknown as { thinkingLevel?: unknown }).thinkingLevel;
 	if (isThinkingLevel(thinkingLevel)) {
 		request.observer?.observeEvent({ phase: "setup", thinkingLevel });
@@ -644,53 +319,51 @@ async function runSdkTaskImpl(
 ): Promise<SdkTaskResult> {
 	const now = options.now ?? (() => performance.now());
 	const startedAt = now();
-	if (request.continuation !== undefined) {
-		try {
-			validateContinuationAgentIdentity(request.agent);
-			if (request.continuation.action === "resume") parseContinuationRecord(request.continuation.record);
-		} catch {
-			return setupFailure(startedAt, 0, continuationFailure("validation"), request, undefined, now);
-		}
-		try {
-			request.agent.filePath = canonicalizeContinuationAgentIdentity(request.agent).filePath;
-		} catch {
-			return setupFailure(startedAt, 0, continuationFailure("preparation"), request, undefined, now);
-		}
-	}
+	// Paths that return before prompting leave a resumed session untouched, so hand it back.
+	const untouched = (result: SdkTaskResult): SdkTaskResult =>
+		request.session === undefined ? result : { ...result, session: request.session };
 	observeServiceSource(services);
 	try {
 		normalizeTimeoutSeconds(request.timeoutSeconds);
 	} catch (error: unknown) {
-		return setupFailure(startedAt, 0, error, request, undefined, now);
+		return untouched(setupFailure(startedAt, 0, error, request, undefined, now));
 	}
 
 	if (request.signal?.aborted) {
-		return {
+		return untouched({
 			...setupFailure(startedAt, 0, new Error("Subagent was aborted"), request, undefined, now),
 			errorMessage: undefined,
 			stopReason: "aborted",
-		};
+		});
 	}
 
 	let cancellation: SdkTaskCancellation;
 	try {
 		cancellation = createSdkTaskCancellation(request, options.timerApi);
 	} catch (error: unknown) {
-		return setupFailure(startedAt, 0, error, request, undefined, now);
+		return untouched(setupFailure(startedAt, 0, error, request, undefined, now));
 	}
 
 	const sessionSetupStartedAt = now();
-	const setupPromise = Promise.resolve().then(async () => {
-		const resolvedServices = await resolveServiceSource(services);
-		return (options.createSession ?? createSdkSession)(request, resolvedServices);
-	});
-	const setupOutcome = await Promise.race([
-		setupPromise.then(
-			(session) => ({ kind: "session" as const, session }),
-			(error: unknown) => ({ kind: "error" as const, error }),
-		),
-		cancellation.cancellation.then((cause) => ({ kind: "cancelled" as const, cause })),
-	]);
+	const resumedSession = request.session as AgentSession | undefined;
+	const setupPromise =
+		resumedSession !== undefined
+			? Promise.resolve(resumedSession)
+			: Promise.resolve().then(async () => {
+					const resolvedServices = await resolveServiceSource(services);
+					return (options.createSession ?? createSdkSession)(request, resolvedServices);
+				});
+	// A resumed session needs no setup, so it must not race (and be disposed by) a cancellation.
+	const setupOutcome =
+		resumedSession !== undefined
+			? { kind: "session" as const, session: resumedSession }
+			: await Promise.race([
+					setupPromise.then(
+						(session) => ({ kind: "session" as const, session }),
+						(error: unknown) => ({ kind: "error" as const, error }),
+					),
+					cancellation.cancellation.then((cause) => ({ kind: "cancelled" as const, cause })),
+				]);
 
 	if (setupOutcome.kind === "cancelled") {
 		cancellation.cleanup();
@@ -750,7 +423,7 @@ async function runSdkTaskImpl(
 		return result;
 	}
 
-	const result = await collectSdkTask(request, session, onUpdate, {
+	return collectSdkTask(request, session, onUpdate, {
 		startedAt,
 		setupMs: Math.max(0, now() - sessionSetupStartedAt),
 		cancellation,
@@ -760,24 +433,6 @@ async function runSdkTaskImpl(
 		cleanupGraceMs: options.cleanupGraceMs,
 		onCleanupDiagnostic: options.onCleanupDiagnostic,
 	});
-	redactContinuationFailure(request, session, result);
-	if (
-		request.continuation !== undefined &&
-		result.cleanupError !== undefined &&
-		result.errorMessage === result.cleanupError
-	) {
-		result.errorMessage = continuationFailure("commitment").message;
-	}
-	try {
-		await commitContinuation(request, session, result, options.openContinuationSession);
-	} catch (error: unknown) {
-		const failure = error instanceof ContinuationBoundaryError ? error : continuationFailure("commitment");
-		result.exitCode = 1;
-		result.stopReason = "error";
-		result.errorMessage = failure.message;
-		result.continuation = undefined;
-	}
-	return result;
 }
 
 export async function runSdkTask(

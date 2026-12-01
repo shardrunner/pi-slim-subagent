@@ -57,7 +57,7 @@ export function formatParallelHandoff(results: readonly SingleResult[], spill: S
 	if (results.length === 0) throw new Error("Parallel handoff requires at least one result");
 	const labels = results.map(
 		(r, i) =>
-			`${i + 1}. ${boundText(r.agent, { maxBytes: 256, maxLines: 1 })}: ${isFailedResult(r) ? "failed" : "completed"}${isFailedResult(r) ? ` (${boundText(formatResultStatus(r) ?? "failed", { maxBytes: 128, maxLines: 1 })})` : ""}`,
+			`${i + 1}. ${boundText(r.agent, { maxBytes: 256, maxLines: 1 })}${r.resumeId === undefined ? "" : ` [id: ${r.resumeId}]`}: ${isFailedResult(r) ? "failed" : "completed"}${isFailedResult(r) ? ` (${boundText(formatResultStatus(r) ?? "failed", { maxBytes: 128, maxLines: 1 })})` : ""}`,
 	);
 	const summary = `Parallel: ${results.filter((r) => !isFailedResult(r)).length}/${results.length} succeeded\n${labels.join("\n")}\n\n`;
 	// Each output section adds a short index header and separators; all agent identities are above.

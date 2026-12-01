@@ -14,7 +14,7 @@ import {
 	type SingleResult,
 } from "./sdk-orchestration-core.ts";
 import type { AgentConfig } from "./agents.ts";
-import { buildImplementReviewWorkflowPrompt, createImplementReviewThreadNames } from "./implement-review.ts";
+import { buildImplementReviewWorkflowPrompt } from "./implement-review.ts";
 import { isForbiddenPiJsonModeArgv } from "./sdk-smoke.ts";
 import {
 	reconcileDynamicallyLoadedTool,
@@ -234,32 +234,23 @@ test("selects item timeout before top-level timeout and rejects disabled deadlin
 	assert.throws(() => selectTimeoutSeconds(undefined, Number.NaN), /finite/);
 });
 
-test("builds a bounded opt-in persistent implement-review workflow", () => {
-	assert.deepEqual(createImplementReviewThreadNames(1234567890, "01234567"), {
-		implementor: "irkf12oi-01234567-implementor",
-		reviewer: "irkf12oi-01234567-reviewer",
-	});
-	const prompt = buildImplementReviewWorkflowPrompt("Add exact TCP reads", {
-		implementor: "irabc-implementor",
-		reviewer: "irabc-reviewer",
-	});
+test("builds a bounded opt-in implement-review workflow that resumes by subagent id", () => {
+	const prompt = buildImplementReviewWorkflowPrompt("Add exact TCP reads");
 	assert.match(prompt, /explicitly authorizes the bounded advanced-subagent workflow/i);
-	assert.match(prompt, /agent `implementor`.*continuation `create:irabc-implementor`/s);
-	assert.match(prompt, /agent `code-reviewer`.*continuation `create:irabc-reviewer`/s);
+	assert.match(prompt, /Add exact TCP reads/);
+	assert.match(prompt, /Dispatch agent `implementor`.*Keep the subagent id/s);
+	assert.match(prompt, /dispatch agent `code-reviewer`.*Keep the subagent id/s);
 	assert.match(prompt, /focused validation.*commit the completed implementation/i);
 	assert.match(prompt, /report the resulting commit SHA and its base/i);
 	assert.match(prompt, /review the implementation commit or exact commit range/i);
 	assert.match(prompt, /commit material corrections separately/i);
-	assert.match(prompt, /resume `irabc-implementor` exactly once/i);
-	assert.match(prompt, /resume `irabc-reviewer` at most once/i);
+	assert.match(prompt, /Resume the implementor exactly once by passing its subagent id as `resume`/);
+	assert.match(prompt, /Resume the reviewer at most once by passing its subagent id as `resume`/);
 	assert.match(prompt, /default timeout: 1500 seconds per dispatch/i);
 	assert.match(prompt, /Do not ask the reviewer to run builds or tests/i);
 	assert.match(prompt, /Run focused checks during implementation and corrections; run full repository gates once/i);
-	assert.doesNotMatch(prompt, /\{previous\}/);
-	assert.throws(
-		() => buildImplementReviewWorkflowPrompt("   ", createImplementReviewThreadNames(1)),
-		/usage: \/implement-review <task>/i,
-	);
+	assert.doesNotMatch(prompt, /continuation|\{previous\}/);
+	assert.throws(() => buildImplementReviewWorkflowPrompt("   "), /usage: \/implement-review <task>/i);
 });
 
 test("selects item thinking level before the top-level default", () => {
@@ -1185,64 +1176,6 @@ test("preserves the primary prompt error and disposes after failure", async () =
 	assert.equal(session.disposeCalls, 1);
 });
 
-test("redacts locator-bearing continuation prompt failures but preserves provider diagnostics", async () => {
-	const root = mkdtempSync(path.join(os.tmpdir(), "pi-continuation-prompt-"));
-	try {
-		const parentDirectory = path.join(root, "parent");
-		mkdirSync(parentDirectory, { recursive: true, mode: 0o700 });
-		const childFile = path.join(parentDirectory, "child.jsonl");
-		const childSessionId = "child-session-id";
-		const childLeafId = "child-leaf-id";
-		const agentFile = path.join(root, "agent.md");
-		writeFileSync(agentFile, "agent", "utf8");
-		const target = {
-			action: "resume" as const,
-			parentScopedDirectory: parentDirectory,
-			record: {
-				version: 1 as const,
-				action: "create" as const,
-				thread: "review-thread",
-				parentSessionId: "parent-session-id",
-				childSessionId,
-				childSessionFile: childFile,
-				childLeafId,
-				agent: { name: "luna", source: "user" as const, filePath: agentFile },
-				cwd: "/tmp",
-			},
-		};
-		const run = async (errorMessage: string): Promise<{ result: SdkTaskResult; session: FakeSession }> => {
-			const session = new FakeSession();
-			session.promptImpl = async () => {
-				throw new Error(errorMessage);
-			};
-			const result = await runSdkTask(
-				request({
-					agent: { ...request().agent, filePath: agentFile },
-					timeoutSeconds: 0,
-					continuation: target,
-				}),
-				{} as SdkRunnerServices,
-				undefined,
-				{ createSession: async () => session },
-			);
-			return { result, session };
-		};
-
-		const locatorFailure = await run(`child session write failed at ${childFile} (${childSessionId}/${childLeafId})`);
-		assert.equal(locatorFailure.result.errorMessage, "Continuation commitment failed");
-		assert.equal(locatorFailure.result.exitCode, 1);
-		assert.equal(locatorFailure.session.disposeCalls, 1);
-
-		const providerFailureText = "provider failed: temporary upstream outage";
-		const providerFailure = await run(providerFailureText);
-		assert.equal(providerFailure.result.errorMessage, providerFailureText);
-		assert.equal(providerFailure.result.exitCode, 1);
-		assert.equal(providerFailure.session.disposeCalls, 1);
-	} finally {
-		rmSync(root, { recursive: true, force: true });
-	}
-});
-
 test("returns promptly when cancelled setup never settles", async () => {
 	const controller = new AbortController();
 	const neverSettles = new Promise<SessionLike>(() => undefined);
@@ -1785,279 +1718,160 @@ test("starts and finishes run tracking around every known-agent dispatch", async
 	assert.match(result.errorMessage ?? "", /provider failed/);
 });
 
-test("rejects oversized continuation identity before child dispatch side effects", async () => {
-	const agent = { ...orchestrationAgent("luna"), filePath: `/${"x".repeat(5000)}` };
-	let runnerCalls = 0;
-	let registryCalls = 0;
-	const result = await runSingleAgent(
-		{
-			defaultCwd: "/parent",
-			agents: [agent],
-			sdkServices: {} as SdkRunnerServices,
-			runRegistry: {
-				start() {
-					registryCalls++;
-					return { runId: "run", observeEvent: () => {}, appendOutput: () => {}, finish: () => {} };
-				},
-			},
-			runTask: async () => {
-				runnerCalls++;
-				return sdkResult("unexpected");
-			},
-		},
-		{
-			agentName: "luna",
-			task: "inspect",
-			continuation: {
-				action: "create",
-				thread: "thread",
-				parentSessionId: "parent",
-				parentScopedDirectory: "/private/continuations/parent",
-			},
-		},
-	);
-	assert.equal(result.exitCode, 1);
-	assert.equal(runnerCalls, 0);
-	assert.equal(registryCalls, 0);
-	assert.equal(result.errorMessage, "Continuation state validation failed");
+test("disposes a child session unless the caller asked to keep it", async () => {
+	const disposed = new FakeSession();
+	const fresh = await collectSdkTask(request(), disposed, undefined, { startedAt: 0, setupMs: 0 });
+	assert.equal(fresh.session, undefined);
+	assert.equal(disposed.disposeCalls, 1);
+
+	const kept = new FakeSession();
+	const result = await collectSdkTask(request({ keepSession: true }), kept, undefined, { startedAt: 0, setupMs: 0 });
+	assert.equal(result.session, kept);
+	assert.equal(kept.disposeCalls, 0);
+	assert.equal(kept.listeners.size, 0);
 });
 
-test("keeps fresh single dispatches free of continuation targets and metadata", async () => {
-	let observedRequest: SdkTaskRequest | undefined;
-	const result = await runSingleAgent(
-		{
-			defaultCwd: "/parent",
-			agents: [orchestrationAgent("luna")],
-			sdkServices: {} as SdkRunnerServices,
-			runTask: async (request) => {
-				observedRequest = request;
-				return sdkResult("fresh");
-			},
-		},
-		{ agentName: "luna", task: "fresh task" },
-	);
+test("keeps a timed-out or failed child session once it has settled", async () => {
+	const timedOut = new FakeSession();
+	let finishPrompt!: () => void;
+	timedOut.promptImpl = () => new Promise<void>((resolve) => (finishPrompt = resolve));
+	timedOut.abortImpl = async () => finishPrompt();
+	const timeoutResult = await collectSdkTask(request({ keepSession: true, timeoutSeconds: 0.01 }), timedOut);
+	assert.equal(timeoutResult.timedOut, true);
+	assert.equal(timeoutResult.session, timedOut);
+	assert.equal(timedOut.disposeCalls, 0);
 
-	assert.equal(observedRequest?.continuation, undefined);
-	assert.equal(result.continuation, undefined);
-	assert.equal(JSON.stringify(result.messages).includes("continuation"), false);
-});
-
-test("passes an internal continuation target and adapts only the committed snapshot", async () => {
-	const target = {
-		action: "create" as const,
-		thread: "feature-a-review",
-		parentSessionId: "parent-session",
-		parentScopedDirectory: "/private/continuations/parent",
+	const failed = new FakeSession();
+	failed.promptImpl = async () => {
+		throw new Error("provider failed");
 	};
-	let observedRequest: SdkTaskRequest | undefined;
-	const result = await runSingleAgent(
-		{
-			defaultCwd: "/parent",
-			agents: [orchestrationAgent("luna")],
-			sdkServices: {} as SdkRunnerServices,
-			runTask: async (request) => {
-				observedRequest = request;
-				return sdkResult("committed", {
-					continuation: {
-						sessionId: "child-session",
-						sessionFile: "/private/continuations/parent/child.jsonl",
-						leafId: "child-leaf",
-						cwd: "/parent",
-					},
-				});
-			},
-		},
-		{ agentName: "luna", task: "review the change", continuation: target },
-	);
+	const failedResult = await collectSdkTask(request({ keepSession: true }), failed);
+	assert.equal(failedResult.errorMessage, "provider failed");
+	assert.equal(failedResult.session, failed);
+});
 
-	assert.deepEqual(observedRequest?.continuation, target);
-	assert.deepEqual(result.continuation, {
-		version: 1,
-		action: "create",
-		thread: "feature-a-review",
-		parentSessionId: "parent-session",
-		childSessionId: "child-session",
-		childSessionFile: "/private/continuations/parent/child.jsonl",
-		childLeafId: "child-leaf",
-		agent: {
-			name: "luna",
-			source: "user",
-			filePath: "/tmp/luna.md",
-		},
-		cwd: "/parent",
+test("does not keep a child session whose prompt never settles", async () => {
+	const stuck = new FakeSession();
+	let finishPrompt!: () => void;
+	stuck.promptImpl = () => new Promise<void>((resolve) => (finishPrompt = resolve));
+	const result = await collectSdkTask(request({ keepSession: true, timeoutSeconds: 0.01 }), stuck, undefined, {
+		cleanupGraceMs: 5,
 	});
-	assert.equal((result.messages[0].content as Array<{ text?: string }>)[0].text, "committed");
-	assert.equal(result.trace?.join("\n").includes("child-session"), false);
+	assert.equal(result.timedOut, true);
+	assert.equal(result.session, undefined);
+	assert.equal(stuck.disposeCalls, 0);
+	finishPrompt();
+	await result.settlement;
+	assert.equal(stuck.disposeCalls, 1);
 });
 
-test("fails accepted continuation turns that cannot produce a durable snapshot without locator leakage", async () => {
-	// Canonical root: tmpdir() may be a symlink (macOS /var -> /private/var).
-	const root = realpathSync(mkdtempSync(path.join(os.tmpdir(), "pi-continuation-commit-")));
-	try {
-		const parentDirectory = path.join(root, "parent-locator-directory");
-		mkdirSync(parentDirectory, { recursive: true, mode: 0o700 });
-		const childFile = path.join(parentDirectory, "child-locator-session.jsonl");
-		writeFileSync(childFile, "{}\n", "utf8");
-		const agentFile = path.join(root, "agent.md");
-		writeFileSync(agentFile, "agent", "utf8");
-		const childSessionId = "child-locator-session-id";
-		const leafId = "child-locator-leaf-id";
-		const entries = [
-			{ id: "child-locator-root-entry", parentId: null },
-			{
-				id: "child-locator-user-entry",
-				parentId: "child-locator-root-entry",
-				message: { role: "user", content: "say hi" },
-			},
-			{
-				id: leafId,
-				parentId: "child-locator-user-entry",
-				message: { role: "assistant", content: [], stopReason: "stop" },
-			},
-		];
-		const manager = (persisted: boolean, sessionFile = childFile, leaf = leafId) => ({
-			getSessionId: () => childSessionId,
-			getCwd: () => "/tmp",
-			getEntries: () => entries,
-			getLeafId: () => leaf,
-			getSessionFile: () => sessionFile,
-			isPersisted: () => persisted,
-			branch: () => undefined,
+test("resumes an existing child session without creating or disposing one", async () => {
+	const session = new FakeSession();
+	session.promptImpl = async (text) => {
+		session.emit({
+			type: "message_end",
+			message: { role: "assistant", content: [{ type: "text", text: `answer to ${text}` }], stopReason: "stop" },
 		});
-		const createTarget = {
-			action: "create" as const,
-			thread: "thread-locator-name",
-			parentSessionId: "parent-locator-session-id",
-			parentScopedDirectory: parentDirectory,
-		};
-
-		const cases: Array<{
-			name: string;
-			attachManager: boolean;
-			persisted?: boolean;
-			sessionFile?: string;
-			target?: NonNullable<SdkTaskRequest["continuation"]>;
-			leaf?: string;
-		}> = [
-			{ name: "missing association", attachManager: false },
-			{ name: "non-persisted manager", attachManager: true, persisted: false },
-			{
-				name: "missing child file",
-				attachManager: true,
-				persisted: true,
-				sessionFile: path.join(parentDirectory, "missing-locator-session.jsonl"),
-			},
-			{
-				name: "unchanged leaf",
-				attachManager: true,
-				persisted: true,
-				target: {
-					action: "resume",
-					parentScopedDirectory: parentDirectory,
-					record: {
-						version: 1,
-						action: "create",
-						thread: "thread-locator-name",
-						parentSessionId: "parent-locator-session-id",
-						childSessionId,
-						childSessionFile: childFile,
-						childLeafId: leafId,
-						agent: { name: "luna", source: "user", filePath: agentFile },
-						cwd: "/tmp",
-					},
-				},
-			},
-		];
-
-		for (const testCase of cases) {
-			const session = new FakeSession();
-			if (testCase.attachManager) {
-				(session as FakeSession & { sessionManager: unknown }).sessionManager = manager(
-					testCase.persisted ?? true,
-					testCase.sessionFile,
-					testCase.leaf,
-				);
-			}
-			const result = await runSdkTask(
-				request({
-					agent: { ...request().agent, filePath: agentFile },
-					continuation: testCase.target ?? createTarget,
-				}),
-				{} as SdkRunnerServices,
-				undefined,
-				{
-					createSession: async () => session,
-					openContinuationSession: () => manager(true),
-				},
-			);
-			assert.equal(result.exitCode, 1, testCase.name);
-			assert.equal(result.continuation, undefined, testCase.name);
-			assert.equal(result.errorMessage, "Continuation commitment failed", testCase.name);
-			for (const locator of [
-				parentDirectory,
-				childFile,
-				childSessionId,
-				leafId,
-				"child-locator-root-entry",
-				"child-locator-user-entry",
-			])
-				assert.equal(result.errorMessage?.includes(locator), false, `${testCase.name}: ${locator}`);
-		}
-
-		const successfulSession = new FakeSession();
-		(successfulSession as FakeSession & { sessionManager: unknown }).sessionManager = manager(true);
-		const successful = await runSdkTask(
-			request({ agent: { ...request().agent, filePath: agentFile }, continuation: createTarget }),
-			{} as SdkRunnerServices,
-			undefined,
-			{ createSession: async () => successfulSession, openContinuationSession: () => manager(true) },
-		);
-		assert.equal(successful.exitCode, 0);
-		assert.equal(successful.continuation?.agentFilePath, agentFile);
-	} finally {
-		rmSync(root, { recursive: true, force: true });
-	}
-});
-
-test("does not adapt a continuation snapshot from a failed dispatch", async () => {
-	const target = {
-		action: "resume" as const,
-		parentScopedDirectory: "/private/continuations/parent",
-		record: {
-			version: 1 as const,
-			action: "create" as const,
-			thread: "feature-a-review",
-			parentSessionId: "parent-session",
-			childSessionId: "child-session",
-			childSessionFile: "/private/continuations/parent/child.jsonl",
-			childLeafId: "prior-leaf",
-			agent: { name: "luna", source: "user" as const, filePath: "/tmp/luna.md" },
-			cwd: "/parent",
+	};
+	let created = 0;
+	const options = {
+		createSession: async () => {
+			created++;
+			return session as never;
 		},
 	};
+	const first = await runSdkTask(
+		request({ task: "one", keepSession: true }),
+		{} as SdkRunnerServices,
+		undefined,
+		options,
+	);
+	const second = await runSdkTask(
+		request({ task: "two", keepSession: true, session: first.session }),
+		{} as SdkRunnerServices,
+		undefined,
+		options,
+	);
+
+	assert.equal(created, 1);
+	assert.deepEqual(session.promptCalls, ["Task: one", "Task: two"]);
+	assert.equal((second.messages[0].content as Array<{ text: string }>)[0].text, "answer to Task: two");
+	assert.equal(second.messages.length, 1);
+	assert.equal(second.session, session);
+	assert.equal(session.disposeCalls, 0);
+});
+
+test("hands back an untouched resumed session when the dispatch is already aborted", async () => {
+	const session = new FakeSession();
+	const controller = new AbortController();
+	controller.abort();
+	const result = await runSdkTask(
+		request({ keepSession: true, session, signal: controller.signal }),
+		{} as SdkRunnerServices,
+	);
+	assert.equal(result.aborted, true);
+	assert.equal(result.session, session);
+	assert.deepEqual(session.promptCalls, []);
+	assert.equal(session.disposeCalls, 0);
+});
+
+test("orchestration keeps child sessions only on request and resumes with the stored agent and cwd", async () => {
+	const session = new FakeSession();
+	const requests: SdkTaskRequest[] = [];
+	const context = {
+		defaultCwd: "/parent",
+		agents: [orchestrationAgent("luna")],
+		sdkServices: {} as SdkRunnerServices,
+		runTask: async (taskRequest: SdkTaskRequest) => {
+			requests.push(taskRequest);
+			return sdkResult("done", taskRequest.keepSession ? { session } : {});
+		},
+	};
+
+	const fresh = await runSingleAgent(context, { agentName: "luna", task: "fresh task" });
+	assert.equal(requests[0].keepSession, undefined);
+	assert.equal(fresh.resumable, undefined);
+
+	const kept = await runSingleAgent(
+		{ ...context, keepSessions: true },
+		{ agentName: "luna", task: "first", cwd: "/work" },
+	);
+	assert.deepEqual(kept.resumable, { agent: orchestrationAgent("luna"), cwd: "/work", session });
+
+	const resumed = await runSingleAgent(
+		{ ...context, agents: [], keepSessions: true },
+		{ agentName: "luna", task: "second", resume: kept.resumable },
+	);
+	assert.equal(requests[2].session, session);
+	assert.equal(requests[2].cwd, "/work");
+	assert.equal(requests[2].agent.name, "luna");
+	assert.deepEqual(resumed.resumable, kept.resumable);
+	assert.equal(resumed.state, "succeeded");
+});
+
+test("orchestration hands back a resumed session that was aborted while queued", async () => {
+	const session = new FakeSession();
+	const controller = new AbortController();
+	controller.abort();
+	const resume = { agent: orchestrationAgent("luna"), cwd: "/work", session };
+	let ran = false;
 	const result = await runSingleAgent(
 		{
 			defaultCwd: "/parent",
-			agents: [orchestrationAgent("luna")],
+			agents: [],
 			sdkServices: {} as SdkRunnerServices,
-			runTask: async () =>
-				sdkResult("failed", {
-					exitCode: 1,
-					stopReason: "error",
-					errorMessage: "provider failed",
-					continuation: {
-						sessionId: "child-session",
-						sessionFile: "/private/continuations/parent/child.jsonl",
-						leafId: "new-leaf",
-						cwd: "/parent",
-					},
-				}),
+			signal: controller.signal,
+			keepSessions: true,
+			runTask: async () => {
+				ran = true;
+				return sdkResult("unreachable");
+			},
 		},
-		{ agentName: "luna", task: "retry the review", continuation: target },
+		{ agentName: "luna", task: "second", resume },
 	);
-
-	assert.equal(result.continuation, undefined);
-	assert.equal(result.exitCode, 1);
+	assert.equal(ran, false);
+	assert.equal(result.aborted, true);
+	assert.equal(result.resumable, resume);
 });
 
 test("carries injected tool progress through SingleResult details without changing final content", async () => {

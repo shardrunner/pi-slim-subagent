@@ -1,17 +1,11 @@
 import { sharedScheduler, type RunScheduler, type RunSlot } from "./scheduler.ts";
-import {
-	continuationFailure,
-	parseContinuationRecord,
-	validateContinuationAgentIdentity,
-	type ContinuationRecord,
-} from "./continuation.ts";
+import type { ResumableSession } from "./resumable-sessions.ts";
 import type { AgentConfig } from "./agents.ts";
 import {
 	DEFAULT_TIMEOUT_SECONDS,
 	normalizeDispatchTimeoutSeconds,
 	createEmptyUsage,
 	type AgentMessage,
-	type SdkContinuationTarget,
 	type SdkTaskObserver,
 	type SdkTaskRequest,
 	type SdkTaskResult,
@@ -53,8 +47,10 @@ export interface SingleResult {
 	/** Internal only; never serialize into tool details. */
 	fullOutput?: SdkTaskResult["fullOutput"];
 	progress?: SdkTaskResult["progress"];
-	/** Internal only: a committed continuation pointer. */
-	continuation?: ContinuationRecord;
+	/** Internal only: the live child session, kept open so the parent can resume it. */
+	resumable?: ResumableSession;
+	/** The id the parent passes as `resume` to prompt this child again. */
+	resumeId?: string;
 }
 
 export type SdkTaskRunner = (
@@ -69,8 +65,8 @@ export interface SingleAgentRunRequest {
 	cwd?: string;
 	thinkingLevel?: AgentConfig["thinkingLevel"];
 	timeoutSeconds?: number;
-	/** Internal only: an already selected persistent child target. */
-	continuation?: SdkContinuationTarget;
+	/** Internal only: a live child session to prompt again; its agent and cwd replace the ones above. */
+	resume?: ResumableSession;
 }
 
 export type SdkServicesSource = SdkRunnerServicesSource;
@@ -93,6 +89,8 @@ export interface OrchestrationContext {
 	runTask?: SdkTaskRunner;
 	runRegistry?: SubagentRunRegistry;
 	scheduler?: RunScheduler;
+	/** Keep settled child sessions open and return them as `resumable`; the caller then owns them. */
+	keepSessions?: boolean;
 }
 
 export type SingleResultUpdateCallback = (result: SingleResult) => void;
@@ -100,6 +98,7 @@ export type SingleResultUpdateCallback = (result: SingleResult) => void;
 export interface ParallelItemInput {
 	agent: string;
 	task: string;
+	resume?: ResumableSession;
 	cwd?: string;
 	thinkingLevel?: AgentConfig["thinkingLevel"];
 	timeoutSeconds?: number;
@@ -194,54 +193,8 @@ function adaptSdkResult(
 	task: string,
 	timeoutSeconds: number,
 	result: SdkTaskResult,
-	continuationTarget?: SdkContinuationTarget,
+	cwd?: string,
 ): SingleResult {
-	let continuation: ContinuationRecord | undefined;
-	if (
-		result.continuation !== undefined &&
-		continuationTarget !== undefined &&
-		result.exitCode === 0 &&
-		result.cleanupError === undefined &&
-		!result.aborted &&
-		!result.timedOut &&
-		(result.stopReason === undefined || result.stopReason === "stop" || result.stopReason === "end")
-	) {
-		try {
-			const candidate =
-				continuationTarget.action === "create"
-					? {
-							version: 1 as const,
-							action: "create" as const,
-							thread: continuationTarget.thread,
-							parentSessionId: continuationTarget.parentSessionId,
-							childSessionId: result.continuation.sessionId,
-							childSessionFile: result.continuation.sessionFile,
-							childLeafId: result.continuation.leafId,
-							agent: {
-								name: agent.name,
-								source: agent.source,
-								filePath: result.continuation.agentFilePath ?? agent.filePath,
-							},
-							cwd: result.continuation.cwd,
-						}
-					: {
-							...continuationTarget.record,
-							action: "resume" as const,
-							childSessionId: result.continuation.sessionId,
-							childSessionFile: result.continuation.sessionFile,
-							childLeafId: result.continuation.leafId,
-							agent: {
-								name: agent.name,
-								source: agent.source,
-								filePath: result.continuation.agentFilePath ?? agent.filePath,
-							},
-							cwd: result.continuation.cwd,
-						};
-			continuation = parseContinuationRecord(candidate);
-		} catch {
-			throw continuationFailure("validation");
-		}
-	}
 	return {
 		state: result.aborted ? "cancelled" : isFailedResult(result) ? "failed" : "succeeded",
 		settlement: result.settlement,
@@ -264,7 +217,9 @@ function adaptSdkResult(
 		streamingText: result.streamingText,
 		fullOutput: result.fullOutput,
 		progress: result.progress,
-		...(continuation === undefined ? {} : { continuation }),
+		...(result.session === undefined || cwd === undefined
+			? {}
+			: { resumable: { agent, cwd, session: result.session } }),
 	};
 }
 
@@ -275,7 +230,7 @@ export async function runSingleAgent(
 ): Promise<SingleResult> {
 	if (typeof context.sdkServices !== "function") void Promise.resolve(context.sdkServices).catch(() => undefined);
 	const timeoutSeconds = selectTimeoutSeconds(request.timeoutSeconds, undefined);
-	const agent = context.agents.find((candidate) => candidate.name === request.agentName);
+	const agent = request.resume?.agent ?? context.agents.find((candidate) => candidate.name === request.agentName);
 
 	if (!agent) {
 		const available = context.agents.map((candidate) => `"${candidate.name}"`).join(", ") || "none";
@@ -305,21 +260,13 @@ export async function runSingleAgent(
 		timing: emptyTiming(),
 	});
 
-	if (request.continuation !== undefined) {
-		try {
-			validateContinuationAgentIdentity(agent);
-			if (request.continuation.action === "resume") parseContinuationRecord(request.continuation.record);
-		} catch {
-			return failedSingleResult(currentResult, continuationFailure("validation"));
-		}
-	}
-
 	let release: RunSlot | undefined;
 	let settlement: Promise<void> | undefined;
+	let dispatched = false;
 	try {
 		release = await (context.scheduler ?? sharedScheduler).acquire(context.signal);
 		if (context.signal?.aborted) throw new Error("Subagent was aborted while queued");
-		const cwd = request.cwd ?? context.defaultCwd;
+		const cwd = request.resume?.cwd ?? request.cwd ?? context.defaultCwd;
 		const thinkingLevel = request.thinkingLevel ?? agent.thinkingLevel;
 		const activeRun = context.runRegistry?.start({
 			agent: request.agentName,
@@ -336,32 +283,26 @@ export async function runSingleAgent(
 				thinkingLevel,
 				timeoutSeconds,
 				signal: context.signal,
-				...(request.continuation === undefined ? {} : { continuation: request.continuation }),
+				...(request.resume === undefined ? {} : { session: request.resume.session }),
+				...(context.keepSessions ? { keepSession: true } : {}),
 				...(activeRun === undefined ? {} : { observer: activeRun }),
 			};
 			const onTaskUpdate = (update: SdkTaskUpdate) => {
-				currentResult = adaptSdkResult(
-					agent,
-					request.agentName,
-					request.task,
-					timeoutSeconds,
-					update,
-					request.continuation,
-				);
+				currentResult = adaptSdkResult(agent, request.agentName, request.task, timeoutSeconds, update);
 				currentResult.state = "running";
 				if (update.streamingText === undefined && update.text !== undefined) currentResult.streamingText = update.text;
 				onUpdate?.(currentResult);
 			};
+			const services = context.runTask
+				? await (typeof context.sdkServices === "function" ? context.sdkServices() : context.sdkServices)
+				: undefined;
+			dispatched = true;
 			const result = context.runTask
-				? await context.runTask(
-						taskRequest,
-						await (typeof context.sdkServices === "function" ? context.sdkServices() : context.sdkServices),
-						onTaskUpdate,
-					)
+				? await context.runTask(taskRequest, services as SdkRunnerServices, onTaskUpdate)
 				: await runSdkTask(taskRequest, context.sdkServices, onTaskUpdate);
 			settlement = result.settlement;
 			if (settlement) release.quarantine();
-			return adaptSdkResult(agent, request.agentName, request.task, timeoutSeconds, result, request.continuation);
+			return adaptSdkResult(agent, request.agentName, request.task, timeoutSeconds, result, cwd);
 		} finally {
 			if (settlement) {
 				void settlement
@@ -371,6 +312,8 @@ export async function runSingleAgent(
 		}
 	} catch (error: unknown) {
 		const failed = failedSingleResult(currentResult, error);
+		// A run that never reached its session leaves a resumed one intact.
+		if (request.resume !== undefined && !dispatched) failed.resumable = request.resume;
 		if (context.signal?.aborted) {
 			failed.state = "cancelled";
 			failed.aborted = true;
@@ -439,6 +382,7 @@ export async function runParallel(options: ParallelRunOptions): Promise<SingleRe
 				agentName: item.agent,
 				task: item.task,
 				cwd: item.cwd,
+				resume: item.resume,
 				thinkingLevel: selectThinkingLevel(item.thinkingLevel, topLevelThinkingLevel),
 				timeoutSeconds: allResults[index].timeoutSeconds,
 			},

@@ -1,7 +1,7 @@
 {
 	"name": "pi-slim-subagent",
 	"version": "0.1.0",
-	"description": "Opinionated in-process subagents for Pi with bounded handoffs and explicit continuations",
+	"description": "Opinionated in-process subagents for Pi with bounded handoffs and resumable sessions",
 	"type": "module",
 	"license": "MIT",
 	"keywords": [

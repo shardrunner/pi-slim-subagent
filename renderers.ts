@@ -187,14 +187,9 @@ export function renderAdvancedDispatchResult(
 		];
 		const finalOutput = modelVisibleOutput;
 		const status = formatResultStatus(r);
-		const continuationLabel =
-			details.continuation === undefined
-				? ""
-				: theme.fg("muted", ` [continuation ${details.continuation.action}:${details.continuation.thread}]`);
-
 		if (expanded) {
 			const container = new Container();
-			let header = `${icon} ${theme.fg("toolTitle", theme.bold(r.agent))}${theme.fg("muted", ` (${r.agentSource})`)}${continuationLabel}`;
+			let header = `${icon} ${theme.fg("toolTitle", theme.bold(r.agent))}${theme.fg("muted", ` (${r.agentSource})`)}`;
 			if (isError && status) header += ` ${theme.fg("error", `[${status}]`)}`;
 			container.addChild(new Text(header, 0, 0));
 			container.addChild(new Spacer(1));
@@ -221,7 +216,7 @@ export function renderAdvancedDispatchResult(
 			return container;
 		}
 
-		let text = `${icon} ${theme.fg("toolTitle", theme.bold(r.agent))}${theme.fg("muted", ` (${r.agentSource})`)}${continuationLabel}`;
+		let text = `${icon} ${theme.fg("toolTitle", theme.bold(r.agent))}${theme.fg("muted", ` (${r.agentSource})`)}`;
 		if (isError && status) text += ` ${theme.fg("error", `[${status}]`)}`;
 		if (displayItems.length === 0) text += `\n${theme.fg("muted", "(no output)")}`;
 		else {

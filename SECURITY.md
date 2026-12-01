@@ -16,21 +16,22 @@ This is a personal automation tool with full user-level system access, not a sec
 
 The execution deadline requests cooperative cancellation. A stalled event loop cannot run its timer. Providers and tools may ignore cancellation, and a shell may leave descendants behind. Bounded cleanup waiting does not terminate that work.
 
-Unsettled work retains its slot, registry record, and instance-local continuation lock until actual settlement. These limits apply to one loaded module instance, not all Pi processes or later reloads. Do not use this extension as a spending limit or a hard resource governor.
+Unsettled work retains its slot and registry record until actual settlement. These limits apply to one loaded module instance, not all Pi processes or later reloads. Do not use this extension as a spending limit or a hard resource governor.
 
-Continuation exclusion covers only the owning extension instance, including unsettled work after a returned failure. Cross-Pi continuation and concurrent parent-session writers are unsupported. Do not simultaneously operate on the same parent session in multiple Pi instances or reload to bypass ongoing work.
+A subagent id resolves only inside the extension instance that created it; another Pi process, or the same one after a reload or session switch, cannot resume it. Do not reload to bypass ongoing work.
 
 ## Data retained
 
-| Location                                            | Contents                                                                                           | Retention                                                               |
-| --------------------------------------------------- | -------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------- |
-| Parent conversation                                 | Task/tool call, bounded final handoff, bounded metadata trace, usage, continuation locator details | Pi session lifetime                                                     |
-| Owning extension's memory                           | Task preview, cwd, PID, timestamps, bounded assistant text and lifecycle trace                     | Removed on completion; not available after instance replacement/restart |
-| `<agent-dir>/subagent-continuations/<parent-hash>/` | Full SDK child session JSONL                                                                       | Until explicitly removed                                                |
+| Location                                    | Contents                                                                              | Retention                                                               |
+| ------------------------------------------- | ------------------------------------------------------------------------------------- | ----------------------------------------------------------------------- |
+| Parent conversation                         | Task/tool call, bounded final handoff, bounded metadata trace, usage, subagent ids    | Pi session lifetime                                                     |
+| Owning extension's memory                   | Task preview, cwd, PID, timestamps, bounded assistant text and lifecycle trace        | Removed on completion; not available after instance replacement/restart |
+| Owning extension's memory                   | Live child sessions kept for resume, including tool payloads and reasoning            | One hour after last use; dropped on instance replacement/restart        |
+| `<tmpdir>/pi-subagent-handoff-*/handoff.md` | Full text of a final handoff that exceeded its budget (`0700` directory, `0600` file) | Until the OS or you remove it                                           |
 
-The collector excludes private thinking and tool payloads from its traces. This is **data minimization, not secret detection**. Assistant text can repeat secrets. Continuation transcripts are produced by the SDK and can retain full tool payloads and reasoning. Fresh sessions do not persist a child session JSONL, but their bounded handoffs still enter the parent session.
+The collector excludes private thinking and tool payloads from its traces. This is **data minimization, not secret detection**. Assistant text can repeat secrets. Child sessions kept for resume hold full tool payloads and reasoning, but only in memory. No child session JSONL is written; bounded handoffs still enter the parent session, and an over-budget handoff is written in full to a temp file.
 
-Directory and file permissions protect against other ordinary users on a typical Unix filesystem, not root or malicious code running as your user. Symlink/path/ownership checks reduce accidental or tampered continuation references; they are not designed to defeat an attacker concurrently modifying your files with the same UID.
+Directory and file permissions protect against other ordinary users on a typical Unix filesystem, not root or malicious code running as your user.
 
 ## Reporting an issue
 

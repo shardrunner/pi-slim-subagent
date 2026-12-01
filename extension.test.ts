@@ -145,7 +145,7 @@ test("duplicate definitions warn and keep the first source", () => {
 });
 
 test(
-	"registered tools execute with the real SDK and continue durable sessions after reload",
+	"registered tools execute with the real SDK and resume in-memory sessions until reload",
 	{ timeout: 15_000 },
 	async () => {
 		const root = mkdtempSync(join(tmpdir(), "subagent-integration-"));
@@ -248,9 +248,10 @@ test(
 			const theme = { fg: (_color: string, text: string) => text, bold: (text: string) => text } as Theme;
 			assert.doesNotThrow(() => tools.get("subagent")!.renderCall!({}, theme, {} as never).render(80));
 			const compactSchema = tools.get("subagent")!.parameters as { properties: Record<string, unknown> };
-			assert.deepEqual(Object.keys(compactSchema.properties).sort(), ["agent", "cwd", "task"]);
+			assert.deepEqual(Object.keys(compactSchema.properties).sort(), ["agent", "cwd", "resume", "task"]);
 			const advancedSchema = tools.get("subagent_advanced")!.parameters as { properties: Record<string, unknown> };
 			assert.ok(!("chain" in advancedSchema.properties));
+			assert.ok(!("continuation" in advancedSchema.properties));
 
 			const parentTranscripts = readdirSync(root, { recursive: true, encoding: "utf8" }).filter((file) =>
 				file.endsWith(".jsonl"),
@@ -266,7 +267,9 @@ test(
 			assert.match(JSON.stringify(fresh.content), /fresh result/);
 			assert.equal(fresh.isError, false);
 			assert.ok(fresh.usage);
-			assert.equal((fresh.details as any).continuation, undefined);
+			const freshId = (fresh.details as any).results[0].resumeId;
+			assert.match(freshId, /^[a-f0-9]{6}$/);
+			assert.ok(JSON.stringify(fresh.content).endsWith(`[Subagent id: ${freshId}]"}]`), JSON.stringify(fresh.content));
 			assert.ok(
 				notifications.some(({ message, level }) => level === "warning" && message.includes(malformedPath)),
 				`missing dispatch warning for ${malformedPath}`,
@@ -276,57 +279,89 @@ test(
 				parentTranscripts,
 			);
 
+			const transcripts = () =>
+				readdirSync(root, { recursive: true, encoding: "utf8" }).filter((file) => file.endsWith(".jsonl"));
 			faux.setResponses([fauxAssistantMessage("remember the codeword walnut")]);
-			const created = await invoke("subagent_advanced", {
-				agent: "test",
-				task: "Remember walnut",
-				continuation: { action: "create", thread: "memory" },
-			});
-			const record = (created.details as any).continuation;
-			assert.ok(record, JSON.stringify(created));
+			const created = await invoke("subagent_advanced", { agent: "test", task: "Remember walnut" });
 			assert.equal(created.isError, false);
-			assert.equal(record.action, "create");
-			const durableTranscripts = readdirSync(root, { recursive: true, encoding: "utf8" }).filter((file) =>
-				file.endsWith(".jsonl"),
-			);
-			assert.equal(durableTranscripts.length, parentTranscripts.length + 1);
-			parent.appendMessage({
-				role: "toolResult",
-				toolCallId: "create",
-				toolName: "subagent_advanced",
-				content: created.content,
-				details: JSON.parse(JSON.stringify(created.details)),
-				isError: false,
-				timestamp: Date.now(),
-			});
-			// Recreate the extension instance and reopen parent history as a real reload would.
-			await events.get("session_shutdown")!({}, ctx);
-			const reopened = SessionManager.open(parent.getSessionFile()!);
-			(ctx as any).sessionManager = reopened;
-			register(pi, async () => ({ modelRuntime }));
-			await events.get("session_start")!({ reason: "reload" }, ctx);
+			const id = (created.details as any).results[0].resumeId;
+			assert.match(id, /^[a-f0-9]{6}$/);
+			assert.notEqual(id, freshId);
 			faux.setResponses([
 				(context) => {
 					assert.match(JSON.stringify(context.messages), /remember the codeword walnut/);
 					return fauxAssistantMessage("walnut");
 				},
 			]);
-			const resumed = await invoke("subagent_advanced", {
-				agent: "test",
-				task: "What was the codeword?",
-				continuation: { action: "resume", thread: "memory" },
-			});
-			assert.equal(
-				(resumed.details as any).continuation?.childSessionId,
-				record.childSessionId,
-				JSON.stringify(resumed),
-			);
-			assert.notEqual((resumed.details as any).continuation?.childLeafId, record.childLeafId);
-			assert.match(JSON.stringify(resumed.content), /walnut/);
+			const resumed = await invoke("subagent_advanced", { resume: id, task: "What was the codeword?" });
 			assert.equal(resumed.isError, false);
-			assert.deepEqual(
-				readdirSync(root, { recursive: true, encoding: "utf8" }).filter((file) => file.endsWith(".jsonl")),
-				durableTranscripts,
+			assert.match(JSON.stringify(resumed.content), /walnut/);
+			assert.equal((resumed.details as any).results[0].resumeId, id);
+			assert.equal((resumed.details as any).results[0].agent, "test");
+
+			// A parallel batch can mix a resumed subagent with a new one, and the compact tool resumes too.
+			faux.setResponses([
+				(context) =>
+					fauxAssistantMessage(JSON.stringify(context.messages).includes("walnut") ? "still walnut" : "new agent"),
+				(context) =>
+					fauxAssistantMessage(JSON.stringify(context.messages).includes("walnut") ? "still walnut" : "new agent"),
+			]);
+			const batch = await invoke("subagent_advanced", {
+				tasks: [
+					{ resume: id, task: "Repeat the codeword" },
+					{ agent: "test", task: "Say hello" },
+				],
+			});
+			assert.equal(batch.isError, false);
+			const batchText = (batch.content[0] as { text: string }).text;
+			assert.match(batchText, new RegExp(`1\\. test \\[id: ${id}\\]: completed`));
+			assert.match(batchText, /### Result 1\n\nstill walnut/);
+			assert.match(batchText, /### Result 2\n\nnew agent/);
+			const secondId = (batch.details as any).results[1].resumeId;
+			assert.match(batchText, new RegExp(`2\\. test \\[id: ${secondId}\\]: completed`));
+			faux.setResponses([
+				(context) => {
+					assert.match(JSON.stringify(context.messages), /Say hello/);
+					return fauxAssistantMessage("compact resume");
+				},
+			]);
+			const compactResumed = await invoke("subagent", { resume: secondId, task: "Again" });
+			assert.match(JSON.stringify(compactResumed.content), /compact resume/);
+
+			// A rejected call leaves the sessions it named resumable.
+			await assert.rejects(invoke("subagent_advanced", { resume: id, agent: "other", task: "x" }), /is agent "test"/);
+			await assert.rejects(invoke("subagent_advanced", { resume: id, cwd: root, task: "x" }), /keeps its cwd/);
+			await assert.rejects(
+				invoke("subagent_advanced", {
+					tasks: [
+						{ resume: id, task: "x" },
+						{ resume: "nope", task: "y" },
+					],
+				}),
+				/Unknown subagent id "nope"/,
+			);
+			await assert.rejects(
+				invoke("subagent_advanced", {
+					tasks: [
+						{ resume: id, task: "x" },
+						{ resume: id, task: "y" },
+					],
+				}),
+				/still running/,
+			);
+			await assert.rejects(invoke("subagent_advanced", { tasks: [{ task: "x" }] }), /Provide agent/);
+			faux.setResponses([fauxAssistantMessage("walnut once more")]);
+			const afterRejections = await invoke("subagent_advanced", { resume: id, task: "And again?" });
+			assert.match(JSON.stringify(afterRejections.content), /walnut once more/);
+
+			// Nothing about a child is written to disk, and a reload drops every session.
+			assert.deepEqual(transcripts(), parentTranscripts);
+			await events.get("session_shutdown")!({}, ctx);
+			register(pi, async () => ({ modelRuntime }));
+			await events.get("session_start")!({ reason: "reload" }, ctx);
+			await assert.rejects(
+				invoke("subagent_advanced", { resume: id, task: "What was the codeword?" }),
+				/Unknown subagent id/,
 			);
 
 			const failure = await invoke("subagent", { agent: "missing", task: "test" });
@@ -338,10 +373,10 @@ test(
 			assert.deepEqual(advancedFailure.content, [
 				{ type: "text", text: 'Agent failed: Unknown agent: "missing". Available agents: "test".' },
 			]);
+			assert.equal((advancedFailure.details as any).results[0].resumeId, undefined);
 			assert.equal((advancedFailure.details as any).mode, "single");
 			assert.equal((advancedFailure.details as any).results[0].state, "failed");
 			assert.deepEqual((advancedFailure.details as any).results[0].usage, createEmptyUsage());
-			assert.equal((advancedFailure.details as any).continuation, undefined);
 			assert.deepEqual(advancedFailure.usage, failure.usage);
 			faux.setResponses([fauxAssistantMessage("parallel success")]);
 			const mixed = await invoke("subagent_advanced", {
@@ -356,19 +391,6 @@ test(
 				["succeeded", "failed"],
 			);
 			assert.ok(mixed.usage);
-			await assert.rejects(
-				invoke("subagent_advanced", {
-					agent: "malformed",
-					task: "test",
-					continuation: { action: "resume", thread: "missing" },
-				}),
-				(error: unknown) => {
-					const message = error instanceof Error ? error.message : String(error);
-					assert.match(message, /Unknown agent for continuation: "malformed"/);
-					assert.ok(message.includes(malformedPath), message);
-					return true;
-				},
-			);
 			await assert.rejects(
 				invoke("subagent_advanced", { agent: "test", task: "one", tasks: [{ agent: "test", task: "two" }] }),
 				/exactly one/,
@@ -495,127 +517,6 @@ test(
 		} finally {
 			if (oldDir === undefined) delete process.env.PI_CODING_AGENT_DIR;
 			else process.env.PI_CODING_AGENT_DIR = oldDir;
-			rmSync(root, { recursive: true, force: true });
-		}
-	},
-);
-
-test(
-	"advanced continuation keeps a same-thread lock through unsettled setup cleanup",
-	{ timeout: 15_000 },
-	async () => {
-		const root = mkdtempSync(join(tmpdir(), "subagent-continuation-lock-"));
-		const oldDir = process.env.PI_CODING_AGENT_DIR;
-		const oldHome = process.env.HOME;
-		const oldOffline = process.env.PI_OFFLINE;
-		process.env.PI_CODING_AGENT_DIR = root;
-		process.env.HOME = root;
-		process.env.PI_OFFLINE = "1";
-		const tools = new Map<string, ToolDefinition<any>>();
-		let active: string[] = ["subagent_advanced"];
-		const pi = {
-			on: () => undefined,
-			registerTool: (tool: ToolDefinition<any>) => tools.set(tool.name, tool),
-			registerCommand: () => undefined,
-			getActiveTools: () => active,
-			setActiveTools: (names: string[]) => {
-				active = names;
-			},
-		} as unknown as ExtensionAPI;
-		let finishServices!: () => void;
-		const servicesReady = new Promise<void>((resolve) => (finishServices = resolve));
-		let serviceStarted!: () => void;
-		const started = new Promise<void>((resolve) => (serviceStarted = resolve));
-		let serviceReturned!: () => void;
-		const returned = new Promise<void>((resolve) => (serviceReturned = resolve));
-		let serviceInvoked = false;
-		const services = async () => {
-			serviceInvoked = true;
-			serviceStarted();
-			await servicesReady;
-			serviceReturned();
-			return { modelRuntime: {} as ModelRuntime };
-		};
-		try {
-			mkdirSync(join(root, "agents"));
-			writeFileSync(
-				join(root, "agents", "test.md"),
-				"---\nname: test\ndescription: Test agent\n---\nKeep answers short.",
-			);
-			const parent = SessionManager.create(root, join(root, "parent"));
-			parent.appendMessage({ role: "user", content: "parent", timestamp: Date.now() });
-			parent.appendMessage(fauxAssistantMessage("parent ready"));
-			const ctx = {
-				cwd: root,
-				isProjectTrusted: () => true,
-				sessionManager: parent,
-				hasUI: true,
-				ui: { notify: () => undefined },
-			} as unknown as ExtensionToolContext;
-			register(pi, services);
-			const invoke = (callId: string, params: Record<string, unknown>, signal?: AbortSignal) =>
-				tools.get("subagent_advanced")!.execute(callId, params, signal, undefined, ctx);
-			const controller = new AbortController();
-			const firstPending = invoke(
-				"first",
-				{ agent: "test", task: "blocked", continuation: { action: "create", thread: "same-thread" } },
-				controller.signal,
-			);
-			await started;
-			controller.abort();
-			const first = await firstPending;
-			assert.equal((first.details as any).results[0].state, "cancelled");
-			assert.equal(first.isError, true);
-			assert.equal((first.details as any).continuation, undefined);
-
-			const contentionController = new AbortController();
-			contentionController.abort();
-			await assert.rejects(
-				invoke(
-					"second",
-					{
-						agent: "test",
-						task: "contended",
-						continuation: { action: "create", thread: "same-thread" },
-					},
-					contentionController.signal,
-				),
-				/already in use/i,
-			);
-
-			finishServices();
-			await returned;
-			let released = false;
-			for (let attempt = 0; attempt < 50; attempt++) {
-				try {
-					await invoke("after-settlement", {
-						agent: "test",
-						task: "retry",
-						continuation: { action: "resume", thread: "same-thread" },
-					});
-					assert.fail("resume should not find a continuation record");
-				} catch (error: unknown) {
-					const message = error instanceof Error ? error.message : String(error);
-					if (/does not exist on this parent/i.test(message)) {
-						released = true;
-						break;
-					}
-					assert.match(message, /already in use/i);
-					await new Promise<void>((resolve) => setTimeout(resolve, 0));
-				}
-			}
-			assert.equal(released, true, "same-thread lock was not released after settlement");
-		} finally {
-			finishServices();
-			if (serviceInvoked) await returned;
-			for (const [key, value] of Object.entries({
-				PI_CODING_AGENT_DIR: oldDir,
-				HOME: oldHome,
-				PI_OFFLINE: oldOffline,
-			})) {
-				if (value === undefined) delete process.env[key];
-				else process.env[key] = value;
-			}
 			rmSync(root, { recursive: true, force: true });
 		}
 	},
