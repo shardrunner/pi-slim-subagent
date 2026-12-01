@@ -147,7 +147,7 @@ Anything role-specific belongs in the task, or in a file the task points to.
 | -------------------------- | ----------------------------------------------------------------------------------------------------------------------------------- |
 | Subagents running at once  | 4, shared by single and parallel runs in one Pi instance                                                                            |
 | Default task timeout       | 1500 s (25 min), including SDK setup                                                                                                |
-| Timeout override           | Up to 7200 s                                                                                                                        |
+| Timeout override           | Up to 3300 s (55 min)                                                                                                               |
 | Single handoff             | 24 KiB; the rest is cut and the full text saved to a temp file named in the output                                                  |
 | Combined parallel handoff  | 50 KiB; only the largest results are cut (and saved in full). Each keeps at least 512 bytes, so roughly 90+ long results go over it |
 | Messages kept per subagent | Up to 32 messages / 64 KiB                                                                                                          |

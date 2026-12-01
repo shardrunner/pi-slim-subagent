@@ -5,7 +5,7 @@ import type { PromptOptions } from "@earendil-works/pi-coding-agent";
 import type { ChildModel, ThinkingLevel } from "./models.ts";
 
 export const DEFAULT_TIMEOUT_SECONDS = 1500;
-export const MAX_TIMEOUT_SECONDS = 7200;
+export const MAX_TIMEOUT_SECONDS = 3300;
 export const DEFAULT_STREAMING_UPDATE_DELAY_MS = 16;
 export const DEFAULT_CLEANUP_GRACE_MS = 2_000;
 export const RETAINED_MESSAGES_MAX_BYTES = 64 * 1024;

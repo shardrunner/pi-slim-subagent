@@ -164,11 +164,11 @@ test("normalizes internal timeouts while dispatches enforce a finite positive bo
 	assert.equal(normalizeDispatchTimeoutSeconds(undefined), 1500);
 	assert.equal(normalizeDispatchTimeoutSeconds(0.2), 0.2);
 	assert.equal(normalizeDispatchTimeoutSeconds(45), 45);
-	assert.equal(normalizeDispatchTimeoutSeconds(7200), 7200);
+	assert.equal(normalizeDispatchTimeoutSeconds(3300), 3300);
 	assert.throws(() => normalizeDispatchTimeoutSeconds(0), /positive/);
 	assert.throws(() => normalizeDispatchTimeoutSeconds(-1), /non-negative/);
 	assert.throws(() => normalizeDispatchTimeoutSeconds(Number.NaN), /finite/);
-	assert.throws(() => normalizeDispatchTimeoutSeconds(7200.001), /supported maximum.*7200/);
+	assert.throws(() => normalizeDispatchTimeoutSeconds(3300.001), /supported maximum.*3300/);
 });
 
 test("selects item timeout before top-level timeout and rejects disabled deadlines", () => {
