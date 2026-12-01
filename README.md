@@ -5,7 +5,7 @@
 Hand focused tasks to subagents in fresh [Pi](https://pi.dev) contexts and get back a
 short result, instead of filling the main conversation with every intermediate step.
 
-**Fresh context by default. Any subagent can be resumed by id. Size-limited handoffs. Visible execution state.**
+**Fresh context by default. Any subagent can be resumed by id. Size-limited handoffs. Visible execution state. One small tool declaration.**
 
 This builds on Pi's subagent example. Instead of starting a separate process per task,
 it runs SDK sessions inside the Pi process, and it adds in-memory resume, a shared
@@ -21,6 +21,8 @@ sandbox.
 
 - **No agent files:** a subagent is a model name plus a task. Without a model it runs on
   the main session's current model.
+- **Small footprint in the main context:** one tool with a single `tasks` parameter and
+  a short description, with no agent catalogue or loader step.
 - **Single and parallel runs**, with at most 4 subagents running at once across the
   whole Pi instance.
 - **Resume by id:** every result carries a subagent id, and a later task can continue
@@ -95,19 +97,27 @@ interrupted, but not what you wrote, and it sees a cancelled one as failed with
 Outside the TUI, `/agents` prints the run list, and `/agents <run-id>` prints a run's
 status and its recent output and tool calls.
 
-### Parallel runs
+### Tool call
+
+The `subagent` tool is always available to the main agent and takes one parameter, a
+`tasks` list. One task runs a single subagent; several run in parallel.
+
+```json
+{ "tasks": [{ "model": "opus", "task": "Identify the authentication entry points" }] }
+```
 
 ```json
 {
 	"tasks": [
 		{ "model": "sonnet", "task": "Inspect authentication" },
-		{ "model": "sonnet", "task": "Inspect session storage" }
+		{ "task": "Inspect session storage", "thinkingLevel": "low" }
 	]
 }
 ```
 
-A call always takes a `tasks` list. One task runs a single subagent; several run in
-parallel. Each task sets its own `model` and `thinkingLevel`.
+Each task has a `task` and optionally a `model` and a `thinkingLevel`, or a `resume` id
+in their place. There are no call-wide defaults: a task without `model` runs on the main
+session's current model.
 
 ### Resuming a subagent
 

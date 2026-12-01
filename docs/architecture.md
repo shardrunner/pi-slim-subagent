@@ -73,7 +73,7 @@ A timeout is not proof that file writes stopped. Repeating a task while its prio
 
 ## Resume
 
-The loader and the `subagent` tool use `model-only` exposure. Direct parent-model calls persist the tool-result records needed for branch activation; nested calls through `ctx.executeTool()` (including codemode scripts) are unavailable. Dispatch results mark failure with native `isError` while preserving bounded details and usage.
+The `subagent` tool is always declared and uses `model-only` exposure: nested calls through `ctx.executeTool()` (including codemode scripts) are unavailable. Dispatch results mark failure with native `isError` while preserving bounded details and usage.
 
 The collector never disposes a child session; it returns it to the caller. Once the prompt and any requested abort have settled, the session goes into `ResumableSessions` under a short random id, which is appended to the handoff. Passing that id as `resume` checks the session out, prompts it again, and puts it back under the same id.
 
