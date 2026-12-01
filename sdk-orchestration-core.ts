@@ -221,7 +221,7 @@ export async function runSingleAgent(
 		timing: emptyTiming(),
 		thinkingLevel: request.thinkingLevel,
 	});
-	// What the operator sees of a run's liveness; the runner reports neither.
+	// The runner reports no wall-clock times, and its thinking level only once the session exists.
 	const withClock = (adapted: SingleResult): SingleResult => {
 		if (adapted.usage.turns > currentResult.usage.turns) adapted.lastTurnAt = Date.now();
 		else if (currentResult.lastTurnAt !== undefined) adapted.lastTurnAt = currentResult.lastTurnAt;
