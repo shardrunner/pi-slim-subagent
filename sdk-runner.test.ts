@@ -13,13 +13,12 @@ import {
 	selectTimeoutSeconds,
 	type SingleResult,
 } from "./sdk-orchestration-core.ts";
-import type { AgentConfig } from "./agents.ts";
-import { buildImplementReviewWorkflowPrompt } from "./implement-review.ts";
+import type { ChildModel } from "./models.ts";
 import { isForbiddenPiJsonModeArgv } from "./sdk-smoke.ts";
 import { reconcileDynamicallyLoadedTool, wasToolDynamicallyLoaded } from "./tool-activation.ts";
 import {
 	aggregateNestedUsage,
-	appendAgentSystemPrompt,
+	appendSubagentNote,
 	SUBAGENT_CONTEXT_SYSTEM_PROMPT,
 	boundText,
 	collectSdkTask,
@@ -43,7 +42,6 @@ import {
 	createLazySdkRunnerServices,
 	preferCurrentStreamingText,
 	runSdkTask,
-	selectSessionThinkingLevel,
 	type SdkRunnerServices,
 } from "./sdk-runner.ts";
 
@@ -214,25 +212,6 @@ test("selects item timeout before top-level timeout and rejects disabled deadlin
 	assert.throws(() => selectTimeoutSeconds(undefined, Number.NaN), /finite/);
 });
 
-test("builds a bounded opt-in implement-review workflow that resumes by subagent id", () => {
-	const prompt = buildImplementReviewWorkflowPrompt("Add exact TCP reads");
-	assert.match(prompt, /explicitly authorizes the bounded subagent workflow/i);
-	assert.match(prompt, /Add exact TCP reads/);
-	assert.match(prompt, /Dispatch agent `implementor`.*Keep the subagent id/s);
-	assert.match(prompt, /dispatch agent `code-reviewer`.*Keep the subagent id/s);
-	assert.match(prompt, /focused validation.*commit the completed implementation/i);
-	assert.match(prompt, /report the resulting commit SHA and its base/i);
-	assert.match(prompt, /review the implementation commit or exact commit range/i);
-	assert.match(prompt, /commit material corrections separately/i);
-	assert.match(prompt, /Resume the implementor exactly once by passing its subagent id as `resume`/);
-	assert.match(prompt, /Resume the reviewer at most once by passing its subagent id as `resume`/);
-	assert.match(prompt, /default timeout: 1500 seconds per dispatch/i);
-	assert.match(prompt, /Do not ask the reviewer to run builds or tests/i);
-	assert.match(prompt, /Run focused checks during implementation and corrections; run full repository gates once/i);
-	assert.doesNotMatch(prompt, /continuation|\{previous\}/);
-	assert.throws(() => buildImplementReviewWorkflowPrompt("   "), /usage: \/implement-review <task>/i);
-});
-
 test("selects item thinking level before the top-level default", () => {
 	assert.equal(selectThinkingLevel(undefined, undefined), undefined);
 	assert.equal(selectThinkingLevel(undefined, "xhigh"), "xhigh");
@@ -250,14 +229,8 @@ test("finds a UTF-8-safe prefix for parallel output", () => {
 	assert.equal(truncated.text.includes("€"), false);
 });
 
-test("appends the subagent note and the selected agent prompt after the normal resource prompt", () => {
-	assert.deepEqual(appendAgentSystemPrompt(["base", "context"], " selected agent "), [
-		"base",
-		"context",
-		SUBAGENT_CONTEXT_SYSTEM_PROMPT,
-		" selected agent ",
-	]);
-	assert.deepEqual(appendAgentSystemPrompt(["base"], "   "), ["base", SUBAGENT_CONTEXT_SYSTEM_PROMPT]);
+test("appends the subagent note after the normal resource prompt", () => {
+	assert.deepEqual(appendSubagentNote(["base", "context"]), ["base", "context", SUBAGENT_CONTEXT_SYSTEM_PROMPT]);
 });
 
 test("shares the empty usage initializer for new result boundaries", () => {
@@ -276,26 +249,18 @@ test("shares the empty usage initializer for new result boundaries", () => {
 	});
 });
 
-test("selects a dispatch thinking level over the configured model suffix", () => {
-	assert.equal(selectSessionThinkingLevel("xhigh", "medium"), "xhigh");
-	assert.equal(selectSessionThinkingLevel(undefined, "high"), "high");
-	assert.equal(selectSessionThinkingLevel("off", "max"), "off");
-});
-
 test("builds production SDK session options with the shared model runtime", () => {
 	const loader = {};
 	const settingsManager = {};
 	const sessionManager = {};
 	const services = { modelRuntime: {} } as SdkRunnerServices;
-	const agent = { ...orchestrationAgent("luna"), tools: ["read", "bash"] };
+	const model = childModel("luna");
 	const options = buildCreateAgentSessionOptions({
-		request: request({ agent }),
+		request: request({ model, thinkingLevel: "high" }),
 		services,
 		agentDir: "/agent",
 		loader,
 		settingsManager,
-		model: { id: "model" },
-		thinkingLevel: "high",
 		sessionManager,
 	});
 
@@ -304,11 +269,12 @@ test("builds production SDK session options with the shared model runtime", () =
 	assert.strictEqual(options.modelRuntime, services.modelRuntime);
 	assert.equal("authStorage" in options, false);
 	assert.equal("modelRegistry" in options, false);
-	assert.deepEqual(options.tools, ["read", "bash"]);
+	// No tool list: a child gets pi's default tools.
+	assert.equal("tools" in options, false);
 	assert.strictEqual(options.resourceLoader, loader);
 	assert.strictEqual(options.sessionManager, sessionManager);
 	assert.strictEqual(options.settingsManager, settingsManager);
-	assert.deepEqual(options.model, { id: "model" });
+	assert.strictEqual(options.model, model);
 	assert.equal(options.thinkingLevel, "high");
 });
 
@@ -475,27 +441,15 @@ class FakeSession implements SessionLike {
 
 function request(overrides: Partial<SdkTaskRequest> = {}): SdkTaskRequest {
 	return {
-		agent: {
-			name: "luna",
-			description: "test agent",
-			systemPrompt: "",
-			source: "user",
-			filePath: "/tmp/luna.md",
-		},
+		model: childModel("luna"),
 		task: "say hi",
 		cwd: "/tmp",
 		...overrides,
 	};
 }
 
-function orchestrationAgent(name: string): AgentConfig {
-	return {
-		name,
-		description: `${name} test agent`,
-		systemPrompt: "",
-		source: "user",
-		filePath: `/tmp/${name}.md`,
-	};
+function childModel(id: string): ChildModel {
+	return { provider: "test", id };
 }
 
 function sdkResult(text: string, overrides: Partial<SdkTaskResult> = {}): SdkTaskResult {
@@ -1178,14 +1132,13 @@ test("returns promptly when lazy service initialization never settles and the pa
 	const running = runSingleAgent(
 		{
 			defaultCwd: "/parent",
-			agents: [orchestrationAgent("luna")],
 			sdkServices: () => {
 				factoryCalls++;
 				return neverSettles;
 			},
 			signal: controller.signal,
 		},
-		{ agentName: "luna", task: "wait for services", timeoutSeconds: 1200 },
+		{ model: childModel("luna"), task: "wait for services", timeoutSeconds: 1200 },
 	);
 
 	await waitForCondition(() => factoryCalls === 1);
@@ -1206,13 +1159,12 @@ test("returns promptly with timeout classification when lazy service initializat
 	const running = runSingleAgent(
 		{
 			defaultCwd: "/parent",
-			agents: [orchestrationAgent("luna")],
 			sdkServices: () => {
 				factoryCalls++;
 				return neverSettles;
 			},
 		},
-		{ agentName: "luna", task: "wait for services", timeoutSeconds: 0.01 },
+		{ model: childModel("luna"), task: "wait for services", timeoutSeconds: 0.01 },
 	);
 
 	await waitForCondition(() => factoryCalls === 1);
@@ -1233,11 +1185,10 @@ test("classifies an already-aborted dispatch before a rejecting shared service",
 	const running = runSingleAgent(
 		{
 			defaultCwd: "/parent",
-			agents: [orchestrationAgent("luna")],
 			sdkServices: initialization.promise,
 			signal: controller.signal,
 		},
-		{ agentName: "luna", task: "already cancelled" },
+		{ model: childModel("luna"), task: "already cancelled" },
 	);
 
 	const result = await running;
@@ -1260,11 +1211,10 @@ test("shares one pending lazy service initialization across timed-out first call
 	});
 	const context = {
 		defaultCwd: "/parent",
-		agents: [orchestrationAgent("luna")],
 		sdkServices: getServices,
 	};
-	const first = runSingleAgent(context, { agentName: "luna", task: "first", timeoutSeconds: 0.01 });
-	const second = runSingleAgent(context, { agentName: "luna", task: "second", timeoutSeconds: 0.01 });
+	const first = runSingleAgent(context, { model: childModel("luna"), task: "first", timeoutSeconds: 0.01 });
+	const second = runSingleAgent(context, { model: childModel("luna"), task: "second", timeoutSeconds: 0.01 });
 
 	await waitForCondition(() => factoryCalls === 1);
 	const timeoutGuard = () =>
@@ -1643,18 +1593,16 @@ test("first cancellation source wins when abort and timeout fire together", asyn
 	assert.equal(timeoutFirst.stopReason, "timeout");
 });
 
-test("starts and finishes run tracking around every known-agent dispatch", async () => {
+test("starts and finishes run tracking around every dispatch", async () => {
 	const lifecycle: string[] = [];
 	let observedRequest: SdkTaskRequest | undefined;
-	const agent = { ...orchestrationAgent("luna"), thinkingLevel: "medium" as const };
 	const result = await runSingleAgent(
 		{
 			defaultCwd: "/tmp",
-			agents: [agent],
 			sdkServices: {} as SdkRunnerServices,
 			runRegistry: {
 				start(input) {
-					lifecycle.push(`start:${input.agent}:${input.timeoutSeconds}:${input.thinkingLevel}`);
+					lifecycle.push(`start:${input.model}:${input.timeoutSeconds}:${input.thinkingLevel}`);
 					return {
 						runId: "run-1",
 						observeEvent: () => {},
@@ -1668,10 +1616,10 @@ test("starts and finishes run tracking around every known-agent dispatch", async
 				throw new Error("provider failed");
 			},
 		},
-		{ agentName: "luna", task: "inspect", cwd: "/tmp", thinkingLevel: "xhigh", timeoutSeconds: 33 },
+		{ model: childModel("luna"), task: "inspect", cwd: "/tmp", thinkingLevel: "xhigh", timeoutSeconds: 33 },
 	);
 
-	assert.deepEqual(lifecycle, ["start:luna:33:xhigh", "finish"]);
+	assert.deepEqual(lifecycle, ["start:test/luna:33:xhigh", "finish"]);
 	assert.equal(observedRequest?.observer !== undefined, true);
 	assert.equal(observedRequest?.thinkingLevel, "xhigh");
 	assert.equal(result.exitCode, 1);
@@ -1754,12 +1702,11 @@ test("resumes an existing child session without creating or disposing one", asyn
 	assert.equal(session.disposeCalls, 0);
 });
 
-test("orchestration returns each child session and resumes with the stored agent and cwd", async () => {
+test("orchestration returns each child session and prompts a given one again", async () => {
 	const session = new FakeSession();
 	const requests: SdkTaskRequest[] = [];
 	const context = {
 		defaultCwd: "/parent",
-		agents: [orchestrationAgent("luna")],
 		sdkServices: {} as SdkRunnerServices,
 		runTask: async (taskRequest: SdkTaskRequest) => {
 			requests.push(taskRequest);
@@ -1767,27 +1714,25 @@ test("orchestration returns each child session and resumes with the stored agent
 		},
 	};
 
-	const first = await runSingleAgent(context, { agentName: "luna", task: "first", cwd: "/work" });
-	assert.deepEqual(first.resumable, { agent: orchestrationAgent("luna"), cwd: "/work", session });
+	const first = await runSingleAgent(context, { model: childModel("luna"), task: "first", cwd: "/work" });
+	assert.deepEqual(first.resumable, { model: childModel("luna"), cwd: "/work", session });
+	assert.equal(first.requestedModel, "test/luna");
 
-	const resumed = await runSingleAgent(
-		{ ...context, agents: [] },
-		{ agentName: "luna", task: "second", resume: first.resumable },
-	);
+	const resumed = await runSingleAgent(context, { ...first.resumable!, task: "second" });
 	assert.equal(requests[1].session, session);
 	assert.equal(requests[1].cwd, "/work");
-	assert.equal(requests[1].agent.name, "luna");
+	assert.deepEqual(requests[1].model, childModel("luna"));
 	assert.deepEqual(resumed.resumable, first.resumable);
 	assert.equal(resumed.state, "succeeded");
 });
 
 test("orchestration hands back a resumed session when the runner returns none", async () => {
 	const session = new FakeSession();
-	const resume = { agent: orchestrationAgent("luna"), cwd: "/work", session };
+	const resume = { model: childModel("luna"), cwd: "/work", session };
 	const run = (runTask: () => Promise<SdkTaskResult>, signal?: AbortSignal) =>
 		runSingleAgent(
-			{ defaultCwd: "/parent", agents: [], sdkServices: {} as SdkRunnerServices, signal, runTask },
-			{ agentName: "luna", task: "second", resume },
+			{ defaultCwd: "/parent", sdkServices: {} as SdkRunnerServices, signal, runTask },
+			{ ...resume, task: "second" },
 		);
 
 	const controller = new AbortController();
@@ -1817,7 +1762,6 @@ test("carries injected tool progress through SingleResult details without changi
 	const result = await runSingleAgent(
 		{
 			defaultCwd: "/parent",
-			agents: [orchestrationAgent("luna")],
 			sdkServices: {} as SdkRunnerServices,
 			runTask: async (_request, _services, onUpdate) => {
 				const update = sdkResult("final answer", { progress });
@@ -1825,7 +1769,7 @@ test("carries injected tool progress through SingleResult details without changi
 				return update;
 			},
 		},
-		{ agentName: "luna", task: "run it" },
+		{ model: childModel("luna"), task: "run it" },
 		(current) => updates.push(current),
 	);
 
@@ -1854,10 +1798,9 @@ test("adapts a rejected shared service into an explicit single failure", async (
 	const result = await runSingleAgent(
 		{
 			defaultCwd: "/parent",
-			agents: [orchestrationAgent("luna")],
 			sdkServices: Promise.reject(new Error("shared service rejected")),
 		},
-		{ agentName: "luna", task: "single" },
+		{ model: childModel("luna"), task: "single" },
 	);
 
 	assert.equal(result.exitCode, 1);
@@ -1873,15 +1816,14 @@ test("constructs lazy orchestration without initializing services and adapts fir
 	});
 	const context = {
 		defaultCwd: "/parent",
-		agents: [orchestrationAgent("luna")],
 		sdkServices: getServices,
 	};
 
 	assert.equal(factoryCalls, 0);
-	const result = await runSingleAgent(context, { agentName: "luna", task: "first dispatch" });
+	const result = await runSingleAgent(context, { model: childModel("luna"), task: "first dispatch" });
 
 	assert.equal(factoryCalls, 1);
-	assert.equal(result.agent, "luna");
+	assert.equal(result.requestedModel, "test/luna");
 	assert.equal(result.task, "first dispatch");
 	assert.equal(result.exitCode, 1);
 	assert.equal(result.stopReason, "error");
@@ -1899,11 +1841,10 @@ test("shares concurrent first-dispatch service initialization", async () => {
 	});
 	const context = {
 		defaultCwd: "/parent",
-		agents: [orchestrationAgent("luna")],
 		sdkServices: getServices,
 	};
-	const first = runSingleAgent(context, { agentName: "luna", task: "first" });
-	const second = runSingleAgent(context, { agentName: "luna", task: "second" });
+	const first = runSingleAgent(context, { model: childModel("luna"), task: "first" });
+	const second = runSingleAgent(context, { model: childModel("luna"), task: "second" });
 
 	await waitForCondition(() => factoryCalls === 1);
 	assert.equal(factoryCalls, 1);
@@ -1925,13 +1866,12 @@ test("adapts a throwing runner into an explicit single failure", async () => {
 	const result = await runSingleAgent(
 		{
 			defaultCwd: "/parent",
-			agents: [orchestrationAgent("luna")],
 			sdkServices: {} as SdkRunnerServices,
 			runTask: async () => {
 				throw new Error("runner exploded");
 			},
 		},
-		{ agentName: "luna", task: "single" },
+		{ model: childModel("luna"), task: "single" },
 	);
 
 	assert.equal(result.exitCode, 1);
@@ -1940,11 +1880,10 @@ test("adapts a throwing runner into an explicit single failure", async () => {
 });
 
 test("adapts a rejected shared service for every parallel result in stable order", async () => {
-	const tasks = ["first", "second", "third"].map((task, index) => ({ agent: `agent-${index}`, task }));
+	const tasks = ["first", "second", "third"].map((task, index) => ({ model: childModel(`agent-${index}`), task }));
 	const results = await runParallel({
 		tasks,
 		defaultCwd: "/parent",
-		agents: tasks.map((task) => orchestrationAgent(task.agent)),
 		sdkServices: Promise.reject(new Error("parallel services rejected")),
 	});
 
@@ -1960,11 +1899,10 @@ test("adapts a rejected shared service for every parallel result in stable order
 });
 
 test("adapts a throwing runner for every parallel result in stable order", async () => {
-	const tasks = ["first", "second", "third"].map((task, index) => ({ agent: `agent-${index}`, task }));
+	const tasks = ["first", "second", "third"].map((task, index) => ({ model: childModel(`agent-${index}`), task }));
 	const results = await runParallel({
 		tasks,
 		defaultCwd: "/parent",
-		agents: tasks.map((task) => orchestrationAgent(task.agent)),
 		sdkServices: {} as SdkRunnerServices,
 		runTask: async (request) => {
 			throw new Error(`runner failed: ${request.task}`);
@@ -1984,7 +1922,7 @@ test("adapts a throwing runner for every parallel result in stable order", async
 
 test("parallel keeps stable order, propagates cwd and timeout, and caps concurrency at four", async () => {
 	const tasks = Array.from({ length: 8 }, (_, index) => ({
-		agent: `agent-${index}`,
+		model: childModel(`agent-${index}`),
 		task: `task-${index}`,
 		cwd: `/cwd/${index}`,
 		...(index === 3 ? { timeoutSeconds: 4, thinkingLevel: "low" as const } : {}),
@@ -1997,7 +1935,6 @@ test("parallel keeps stable order, propagates cwd and timeout, and caps concurre
 		topLevelTimeoutSeconds: 30,
 		topLevelThinkingLevel: "xhigh",
 		defaultCwd: "/parent",
-		agents: tasks.map((task) => orchestrationAgent(task.agent)),
 		sdkServices: {} as SdkRunnerServices,
 		runTask: async (request) => {
 			calls.push(request);
@@ -2030,10 +1967,9 @@ test("parallel awaits active runner cleanup after parent cancellation", async ()
 	let settledCount = 0;
 	let abortNoticeCount = 0;
 	const running = runParallel({
-		tasks: Array.from({ length: 4 }, (_, index) => ({ agent: `agent-${index}`, task: `task-${index}` })),
+		tasks: Array.from({ length: 4 }, (_, index) => ({ model: childModel(`agent-${index}`), task: `task-${index}` })),
 		topLevelTimeoutSeconds: 1200,
 		defaultCwd: "/parent",
-		agents: Array.from({ length: 4 }, (_, index) => orchestrationAgent(`agent-${index}`)),
 		signal: controller.signal,
 		sdkServices: {} as SdkRunnerServices,
 		runTask: async (request) => {

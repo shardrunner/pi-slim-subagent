@@ -7,7 +7,7 @@ Pi parent session
   └─ load_subagents → subagent tool
             │
             ▼
-     validate request, agents, cwd; check out resumed sessions
+     validate request, resolve models and cwd; check out resumed sessions
             │
             ▼
      FIFO admission control (4 shared slots)
@@ -41,7 +41,7 @@ The trade-off is weaker failure isolation. A blocked event loop or uncooperative
 
 | Module                      | Responsibility                                                                            |
 | --------------------------- | ----------------------------------------------------------------------------------------- |
-| `agents.ts`                 | Runtime-validated frontmatter, discovery, scope precedence                                |
+| `models.ts`                 | Resolve a model name against the enabled models                                           |
 | `index.ts`                  | Pi schemas, tool/command registration, request validation, resume check-out and hand-back |
 | `sdk-orchestration-core.ts` | Single and parallel dispatch; explicit run states; usage adaptation                       |
 | `scheduler.ts`              | Shared FIFO admission and abortable queue                                                 |
@@ -51,7 +51,6 @@ The trade-off is weaker failure isolation. A blocked event loop or uncooperative
 | `run-registry.ts`           | Instance-local in-memory run snapshots and bounded tails                                  |
 | `handoffs.ts`               | Handoff bounding, spill files, parallel output allocation                                 |
 | `renderers.ts`              | TUI presentation independent of execution                                                 |
-| `implement-review.ts`       | Generated guided workflow, not a state machine                                            |
 
 ## Cancellation contract
 
@@ -101,7 +100,7 @@ These were considered and left out on purpose. Revisit them only for a reproduce
 - **No persistent run registry.** No disk snapshots, heartbeats, or stale-owner detection; `/agents` does not survive reload or restart.
 - **No durable resume.** Child sessions are never written to disk, so a subagent cannot be resumed after a reload, session switch or restart, and navigating the parent tree does not rewind it.
 - **No quarantine expiry.** Elapsed time does not prove that work stopped, so only actual settlement releases a slot.
-- **No fail-hard discovery.** Invalid definitions are skipped with warnings so healthy agents stay usable.
+- **No agent definitions.** A child is a model name plus a task; there are no role prompts, tool allowlists or project-local agents, and no guided workflow command.
 - **No chain mode.** Single and parallel dispatch cover the use cases; chains were removed.
 - **No global configuration bag.** Each bound (handoff, retained messages, traces, tails) lives with the module that owns the data.
 - **SDK layers stay separate.** Construction (`sdk-runner.ts`), event collection (`sdk-runner-core.ts`) and batch dispatch (`sdk-orchestration-core.ts`) have distinct responsibilities; merging them would not remove lifecycle states.

@@ -1,11 +1,11 @@
 import { randomBytes } from "node:crypto";
-import type { AgentConfig } from "./agents.ts";
+import type { ChildModel } from "./models.ts";
 import type { SessionLike } from "./sdk-runner-core.ts";
 
 export const RESUMABLE_SESSION_TTL_MS = 60 * 60 * 1000;
 
 export interface ResumableSession {
-	agent: AgentConfig;
+	model: ChildModel;
 	cwd: string;
 	session: SessionLike;
 }

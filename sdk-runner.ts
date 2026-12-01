@@ -4,14 +4,14 @@ import type {
 	SettingsManager as SettingsManagerType,
 } from "@earendil-works/pi-coding-agent";
 import {
-	appendAgentSystemPrompt,
+	appendSubagentNote,
 	collectSdkTask,
 	createEmptyUsage,
 	createSdkTaskCancellation,
 	disableSkills,
 	normalizeTimeoutSeconds,
 } from "./sdk-runner-core.ts";
-import type { ThinkingLevel } from "./agents.ts";
+import type { ThinkingLevel } from "./models.ts";
 import type {
 	AgentSession,
 	SdkRunnerServices as CoreSdkRunnerServices,
@@ -60,7 +60,6 @@ export async function createChildResourceLoader(options: {
 	cwd: string;
 	agentDir: string;
 	settingsManager: SettingsManagerType;
-	agentSystemPrompt: string;
 }): Promise<DefaultResourceLoader> {
 	const { DefaultResourceLoader } = await loadPiCodingAgent();
 	return new DefaultResourceLoader({
@@ -70,7 +69,7 @@ export async function createChildResourceLoader(options: {
 		// Child sessions are leaf agents: retain context discovery, but expose no skills.
 		noExtensions: true,
 		skillsOverride: (current) => disableSkills(current),
-		appendSystemPromptOverride: (base) => appendAgentSystemPrompt(base, options.agentSystemPrompt),
+		appendSystemPromptOverride: (base) => appendSubagentNote(base),
 	});
 }
 
@@ -115,20 +114,13 @@ export function preferCurrentStreamingText(finalizedText: string, streamingText?
 	return finalizedText || streamingText || "";
 }
 
-export function selectSessionThinkingLevel(
-	dispatchThinkingLevel: ThinkingLevel | undefined,
-	configuredThinkingLevel: ThinkingLevel | undefined,
-): ThinkingLevel | undefined {
-	return dispatchThinkingLevel ?? configuredThinkingLevel;
-}
-
 export interface SdkSessionConstructionOptions {
 	cwd: string;
 	agentDir: string;
 	modelRuntime: ModelRuntime;
-	model?: unknown;
-	thinkingLevel?: unknown;
-	tools?: string[];
+	model: unknown;
+	/** Unset lets the SDK apply the per-model and default levels from pi settings. */
+	thinkingLevel?: ThinkingLevel;
 	resourceLoader: unknown;
 	sessionManager: unknown;
 	settingsManager: unknown;
@@ -140,8 +132,6 @@ export interface SdkSessionConstructionInputs {
 	agentDir: string;
 	loader: unknown;
 	settingsManager: unknown;
-	model?: unknown;
-	thinkingLevel?: unknown;
 	sessionManager: unknown;
 }
 
@@ -151,9 +141,8 @@ export function buildCreateAgentSessionOptions(inputs: SdkSessionConstructionInp
 		cwd: inputs.request.cwd,
 		agentDir: inputs.agentDir,
 		modelRuntime: inputs.services.modelRuntime,
-		model: inputs.model,
-		thinkingLevel: inputs.thinkingLevel,
-		tools: inputs.request.agent.tools,
+		model: inputs.request.model,
+		thinkingLevel: inputs.request.thinkingLevel,
 		resourceLoader: inputs.loader,
 		sessionManager: inputs.sessionManager,
 		settingsManager: inputs.settingsManager,
@@ -269,8 +258,7 @@ function throwIfSetupAborted(request: SdkTaskRequest): void {
 }
 
 async function createSdkSession(request: SdkTaskRequest, services: SdkRunnerServices): Promise<AgentSession> {
-	const { createAgentSession, getAgentDir, resolveCliModel, SessionManager, SettingsManager } =
-		await loadPiCodingAgent();
+	const { createAgentSession, getAgentDir, SessionManager, SettingsManager } = await loadPiCodingAgent();
 	const agentDir = getAgentDir();
 	// Child sessions stay in memory: nothing about a dispatch is written to disk.
 	const sessionManager = SessionManager.inMemory(request.cwd);
@@ -279,16 +267,9 @@ async function createSdkSession(request: SdkTaskRequest, services: SdkRunnerServ
 		cwd: request.cwd,
 		agentDir,
 		settingsManager,
-		agentSystemPrompt: request.agent.systemPrompt,
 	});
 	throwIfSetupAborted(request);
 	await loader.reload();
-	throwIfSetupAborted(request);
-
-	const resolved = request.agent.model
-		? resolveCliModel({ cliModel: request.agent.model, modelRuntime: services.modelRuntime })
-		: undefined;
-	if (resolved?.error) throw new Error(resolved.error);
 	throwIfSetupAborted(request);
 
 	const sessionOptions = buildCreateAgentSessionOptions({
@@ -297,8 +278,6 @@ async function createSdkSession(request: SdkTaskRequest, services: SdkRunnerServ
 		agentDir,
 		loader,
 		settingsManager,
-		model: resolved?.model,
-		thinkingLevel: selectSessionThinkingLevel(request.thinkingLevel, resolved?.thinkingLevel),
 		sessionManager,
 	});
 	const { session } = await createAgentSession(

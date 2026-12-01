@@ -5,7 +5,7 @@ import { ResumableSessions, type ResumableSession } from "./resumable-sessions.t
 function entry(): ResumableSession & { disposed: number } {
 	const value = {
 		disposed: 0,
-		agent: { name: "scout", description: "test", systemPrompt: "", source: "user" as const, filePath: "/scout.md" },
+		model: { provider: "test", id: "scout" },
 		cwd: "/work",
 		session: {
 			subscribe: () => () => undefined,

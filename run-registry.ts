@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto";
-import type { ThinkingLevel } from "./agents.ts";
+import type { ThinkingLevel } from "./models.ts";
 
 export const RUN_TAIL_MAX_BYTES = 32 * 1024;
 export const RUN_TAIL_MAX_LINES = 200;
@@ -9,7 +9,7 @@ export type RunPhase = "setup" | "provider" | "streaming" | "tool" | "cleanup";
 export type RunStatus = "active";
 
 export interface StartRunInput {
-	agent: string;
+	model: string;
 	task: string;
 	cwd: string;
 	timeoutSeconds: number;
@@ -27,7 +27,7 @@ interface RunRecord {
 	runId: string;
 	instanceId: string;
 	pid: number;
-	agent: string;
+	model: string;
 	taskPreview: string;
 	cwd: string;
 	startedAt: number;
@@ -131,7 +131,7 @@ export class ActiveRunRegistry {
 				runId,
 				instanceId: this.instanceId,
 				pid: this.pid,
-				agent: utf8Head(input.agent, 256),
+				model: utf8Head(input.model, 256),
 				taskPreview: utf8Head(input.task, TASK_PREVIEW_MAX_BYTES),
 				cwd: utf8Head(input.cwd, 4096),
 				startedAt,

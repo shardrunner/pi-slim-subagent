@@ -6,7 +6,7 @@ The process inspection harness requires Linux `/proc`. It samples descendants; i
 
 ## Run
 
-Choose an authenticated model explicitly; no personal agent definitions or model aliases are required:
+Choose an authenticated model explicitly:
 
 ```bash
 export PI_SUBAGENT_SMOKE_MODEL='provider/model-id'

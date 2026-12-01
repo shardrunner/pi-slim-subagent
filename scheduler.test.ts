@@ -6,13 +6,7 @@ import { runSingleAgent, runParallel, type OrchestrationContext } from "./sdk-or
 import { createEmptyUsage, type SdkTaskResult } from "./sdk-runner-core.ts";
 import type { ModelRuntime } from "@earendil-works/pi-coding-agent";
 
-const agent = {
-	name: "test",
-	description: "test",
-	source: "user" as const,
-	filePath: "/tmp/test.md",
-	systemPrompt: "",
-};
+const model = { provider: "test", id: "test" };
 const success = (): SdkTaskResult => ({
 	exitCode: 0,
 	messages: [],
@@ -28,7 +22,6 @@ test("shared scheduler caps concurrent single calls and parallel batches togethe
 		maximum = 0;
 	const context: OrchestrationContext = {
 		defaultCwd: tmpdir(),
-		agents: [agent],
 		scheduler: new RunScheduler(2),
 		sdkServices: { modelRuntime: {} as ModelRuntime },
 		runTask: async () => {
@@ -38,11 +31,11 @@ test("shared scheduler caps concurrent single calls and parallel batches togethe
 			return success();
 		},
 	};
-	const tasks = Array.from({ length: 8 }, () => ({ agent: "test", task: "test" }));
+	const tasks = Array.from({ length: 8 }, () => ({ model, task: "test" }));
 	await Promise.all([
 		runParallel({ ...context, tasks }),
 		runParallel({ ...context, tasks }),
-		runSingleAgent(context, { agentName: "test", task: "test" }),
+		runSingleAgent(context, { model, task: "test" }),
 	]);
 	assert.equal(maximum, 2);
 	assert.equal(active, 0);
@@ -72,7 +65,6 @@ test("timed-out work retains its slot and registry until actual settlement", asy
 	const scheduler = new RunScheduler(1);
 	const context: OrchestrationContext = {
 		defaultCwd: tmpdir(),
-		agents: [agent],
 		scheduler,
 		sdkServices: { modelRuntime: {} as ModelRuntime },
 		runRegistry: {
@@ -87,7 +79,7 @@ test("timed-out work retains its slot and registry until actual settlement", asy
 		},
 		runTask: async () => ({ ...success(), timedOut: true, exitCode: 1, settlement }),
 	};
-	const result = await runSingleAgent(context, { agentName: "test", task: "test" });
+	const result = await runSingleAgent(context, { model, task: "test" });
 	assert.equal(result.state, "failed");
 	assert.equal(finished, 0);
 	await assert.rejects(scheduler.acquire(), /quarantined/);

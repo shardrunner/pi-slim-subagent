@@ -26,12 +26,10 @@ pi install .
 
 The explicit package manifest loads only `index.ts`, not tests or the smoke harness. Pi supplies the core peer dependencies at runtime. Do not also install a second copy in your extensions directory.
 
-Create `~/.pi/agent/agents/` if needed, then copy the desired files from [`examples/agents/`](examples/agents/) into it. **Check for existing files first; do not overwrite your own agents.** Examples omit `model`, using your configured Pi default. To select a specific provider, add a `model: provider/model-id` line with an authenticated model from your installation.
-
-Restart Pi or run `/reload`, then ask:
+Subagents run on the models listed under `enabledModels` in your Pi settings. Restart Pi or run `/reload`, then ask:
 
 ```text
-Use explorer to identify the authentication entry points. Do not change files.
+Use an opus subagent to identify the authentication entry points. Do not change files.
 ```
 
 To try without recording a package installation:
@@ -44,14 +42,13 @@ Once hosted, the same package can be installed with `pi install git:github.com/<
 
 ## What it does
 
-| Entry point                | Purpose                                                                    |
-| -------------------------- | -------------------------------------------------------------------------- |
-| `load_subagents` tool      | Only tool loaded at startup; enables the `subagent` tool on demand         |
-| `subagent` tool            | Single, parallel, resume, overrides, and project agents (loaded on demand) |
-| `/agents [run-id-prefix]`  | Inspect this instance's active runs without a model call (TUI/RPC)         |
-| `/implement-review <task>` | Ask the parent to follow a bounded implement/review protocol               |
+| Entry point               | Purpose                                                                    |
+| ------------------------- | -------------------------------------------------------------------------- |
+| `load_subagents` tool     | Only tool loaded at startup; enables the `subagent` tool on demand         |
+| `subagent` tool           | Single, parallel, resume, overrides, and project agents (loaded on demand) |
+| `/agents [run-id-prefix]` | Inspect this instance's active runs without a model call (TUI/RPC)         |
 
-Only `load_subagents` is active at startup (plus a one-line prompt snippet so the model knows delegation exists). Calling it enables the `subagent` tool and returns the agent catalog; the catalog is no longer embedded in an always-visible schema. Agent definitions are rediscovered on dispatch; `/reload` refreshes the advertised catalog. In `print`/JSON mode, UI-only commands do not provide interactive inspection.
+Only `load_subagents` is active at startup (plus a one-line prompt snippet so the model knows delegation exists). Calling it enables the `subagent` tool and returns the enabled models; the list is not embedded in an always-visible schema. Models are resolved again on every dispatch. In `print`/JSON mode, UI-only commands do not provide interactive inspection.
 
 On `session_start`, the `subagent` tool stays hidden unless the branch history shows a prior loader call (via persisted `details.added`), so resume restores a previously loaded loadout without leaking schemas into fresh sessions. If compaction drops the loader record, the model simply calls `load_subagents` again (one cheap call).
 
@@ -62,7 +59,7 @@ Activation and “only when requested” instructions are **model guidance**, no
 ### Parallel work
 
 ```text
-Run two explorers in parallel: one inspect authentication, one inspect session storage.
+Run two sonnet subagents in parallel: one inspect authentication, one inspect session storage.
 ```
 
 Tool shapes:
@@ -70,15 +67,15 @@ Tool shapes:
 ```json
 {
 	"tasks": [
-		{ "agent": "explorer", "task": "Inspect authentication" },
-		{ "agent": "explorer", "task": "Inspect session storage" }
+		{ "model": "sonnet", "task": "Inspect authentication" },
+		{ "model": "sonnet", "task": "Inspect session storage" }
 	]
 }
 ```
 
 ### Resuming a subagent
 
-Every result carries a subagent id: a single dispatch ends with `[Subagent id: 3fa9c1]`, and a parallel result lists one per task. Pass that id as `resume` in place of `agent` to give the same subagent a follow-up task with its earlier context:
+Every result carries a subagent id: a single dispatch ends with `[Subagent id: 3fa9c1]`, and a parallel result lists one per task. Pass that id as `resume` in place of `model` to give the same subagent a follow-up task with its earlier context:
 
 ```json
 { "resume": "3fa9c1", "task": "Address these specific review findings ..." }
@@ -88,12 +85,12 @@ Every result carries a subagent id: a single dispatch ends with `[Subagent id: 3
 {
 	"tasks": [
 		{ "resume": "3fa9c1", "task": "Now check the error paths" },
-		{ "agent": "explorer", "task": "Inspect session storage" }
+		{ "model": "sonnet", "task": "Inspect session storage" }
 	]
 }
 ```
 
-- A resumed subagent keeps its agent, working directory and thinking level; passing a different `agent`, or any `cwd` or `thinkingLevel`, is rejected.
+- A resumed subagent keeps its model, working directory and thinking level; passing `model`, `cwd` or `thinkingLevel` with `resume` is rejected.
 - Child sessions live only in memory. An id stops working one hour after the subagent's last use, and after `/reload`, `/new`, `/resume`, `/fork` or a Pi restart.
 - A subagent that failed, timed out or was aborted can still be resumed, for example to ask what it had found. One that is still running, or still stopping after a timeout or abort, reports "still running" until it settles.
 - In a parallel batch, a top-level `thinkingLevel` applies only to new subagents.
@@ -101,28 +98,15 @@ Every result carries a subagent id: a single dispatch ends with `[Subagent id: 3
 
 **Resuming a conversation is not filesystem rollback.** Failed or cancelled agents may already have changed files.
 
-## Agent configuration
+## Choosing a model
 
-```markdown
----
-name: explorer
-description: Read-only code reconnaissance
-tools: [read, grep, find, ls]
-# Optional: use a provider/model configured in your Pi installation
-# model: provider/model-id:high
----
+There are no agent definition files. A subagent is a plain Pi session on the model you name, with Pi's default tools, your context files, and one added line telling it that it runs as a subagent. Anything role-specific belongs in the task, or in a file the task points to.
 
-Inspect the requested scope and return concise, evidence-backed findings.
-```
-
-- User definitions: `~/.pi/agent/agents/*.md` (or `agents/` under `PI_CODING_AGENT_DIR`).
-- Project definitions: nearest ancestor `<config-dir>/agents/*.md`; enabled only with `agentScope: "project"` or `"both"` in a trusted project.
-- With `"both"`, valid project definitions override same-named user definitions. Duplicates within one directory keep the first definition in filename order.
-- `name` is a bounded ASCII identifier; `description` is required.
-- `tools` accepts a comma-separated string or YAML array of built-in tool names. **Omitted** means SDK defaults; **`[]`** means no tools. Unknown tool names are errors.
-- `model` is optional. Omitted means SDK session/settings defaults, **not necessarily the parent's currently selected model**.
-- A dispatch `thinkingLevel` overrides the model suffix; per-item values override top-level values.
-- Unreadable or invalid definitions are skipped in both scopes; valid definitions remain available. Source-path warnings appear at startup, dispatch, and `/agents` (stderr without UI). A skipped project definition does not override a valid user definition. Parsing remains strict; project trust is still required.
+- `model` is matched against `enabledModels` in your Pi settings. A short name is enough when it identifies exactly one enabled model: with `anthropic/claude-opus-5-5` enabled, `opus` selects it. Keep one model per family enabled and the short names follow whatever version you configure.
+- An exact `provider/id` or model id always wins. A name that matches several enabled models, or none, is rejected with the candidates before anything runs.
+- Without `enabledModels`, any model available in Pi can be named, and `load_subagents` does not list them.
+- `thinkingLevel` is optional. Omitted, the child uses the model's level from `modelThinkingLevels` in Pi settings, then Pi's default.
+- `load_subagents` returns the enabled models, so the parent knows what it can name.
 
 ## Limits and cancellation
 
@@ -143,19 +127,6 @@ Cancellation is **cooperative**. At timeout or parent abort, the extension reque
 This does not kill an uncooperative provider, shell descendant, or blocked event loop. Restart Pi if work never settles, inspect remaining OS processes, and verify the working tree before retrying. Reloading an extension is not a substitute for terminating old work. Use process/container isolation if hard termination is required.
 
 A truncated final handoff is saved in full to a temp file named in the output. Nothing else about a child session is written to disk.
-
-## Guided implement/review workflow
-
-`/implement-review <task>` sends the parent this protocol; follow-ups resume each subagent by its id:
-
-1. Implement and commit; report the commit SHA and base.
-2. Review the exact change, with diff and validation evidence supplied by the parent.
-3. Resume the implementor once to address material findings and validate.
-4. Optionally resume the reviewer once to verify corrections; report remaining issues instead of looping.
-
-Both agents use the default 1500-second (25-minute) timeout. Focused checks precede a final broad gate.
-
-**This is a prompted protocol, not an enforced state machine.** The parent model must follow the sequence and limits. The supplied reviewer has no shell or mutation tools. Granting it `bash` removes that capability restriction regardless of “read-only” wording.
 
 ## Security and persistence
 
@@ -181,10 +152,9 @@ Do not commit your agent directory, credentials, runtime snapshots, or session t
 
 | Symptom                                    | Check                                                                                                                                                                     |
 | ------------------------------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Available agents: none / unknown agent     | Copy a definition into `<agent-dir>/agents/`, check its `name`, then `/reload` to refresh the catalog.                                                                    |
-| Missing workflow agent                     | `/implement-review` requires both `implementor` and `code-reviewer`; it checks before starting.                                                                           |
+| Unknown model / matches several models     | Name a model listed under `enabledModels` in Pi settings; use `provider/id` when a short name is ambiguous.                                                               |
 | Model unavailable / authentication failure | Use a model configured and authenticated in Pi settings or `models.json`. Parent extension-only providers and runtime-only credentials are not inherited.                 |
-| Custom tool unavailable                    | Children deliberately expose built-ins only; remove extension tool names from the agent allowlist.                                                                        |
+| Custom tool unavailable                    | Children deliberately expose built-in tools only.                                                                                                                         |
 | Project trust / cwd rejection              | Trust the project through Pi; use its cwd or a permitted child directory rather than bypassing the check.                                                                 |
 | Capacity quarantined after a timeout       | Unsettled work still owns all slots, so waiting tasks fail rather than hang. Inspect `/agents`; do not reload to bypass active work. See cancellation and recovery above. |
 | Service initialization keeps failing       | Initialization is shared and cached, including failure. Correct configuration, then reload once old work is confirmed stopped.                                            |

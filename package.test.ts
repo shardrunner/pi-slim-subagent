@@ -26,7 +26,6 @@ test(
 			assert.ok(files.includes("index.ts"));
 			assert.ok(files.includes("LICENSE"));
 			assert.ok(files.includes("README.md"));
-			assert.ok(files.includes("examples/agents/code-reviewer.md"));
 			assert.ok(files.every((file) => !/\.test\.ts$|dotdropbak|sdk-smoke|node_modules|^\.env|^docs\/ai\//.test(file)));
 			execFileSync("tar", ["-xzf", join(scratch, artifact.filename), "-C", scratch], { timeout: 10_000 });
 			const pkg = join(scratch, "package");
@@ -46,7 +45,7 @@ test(
 			assert.deepEqual(loaded.errors, []);
 			assert.equal(loaded.extensions.length, 1);
 			assert.deepEqual([...loaded.extensions[0].tools.keys()].sort(), ["load_subagents", "subagent"]);
-			assert.deepEqual([...loaded.extensions[0].commands.keys()].sort(), ["agents", "implement-review"]);
+			assert.deepEqual([...loaded.extensions[0].commands.keys()].sort(), ["agents"]);
 		} finally {
 			if (previousDir === undefined) delete process.env.PI_CODING_AGENT_DIR;
 			else process.env.PI_CODING_AGENT_DIR = previousDir;

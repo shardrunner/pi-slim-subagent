@@ -1,0 +1,34 @@
+import assert from "node:assert/strict";
+import test from "node:test";
+import { resolveChildModel } from "./models.ts";
+
+const enabled = [
+	{ provider: "anthropic", id: "claude-opus-5-5" },
+	{ provider: "anthropic", id: "claude-fable-5-2" },
+	{ provider: "openai", id: "gpt-6.2-sol" },
+	{ provider: "openai", id: "gpt-6.2-sol-mini" },
+];
+
+test("a short name resolves to the one enabled model that contains it", () => {
+	assert.equal(resolveChildModel("opus", enabled), enabled[0]);
+	assert.equal(resolveChildModel(" Fable ", enabled), enabled[1]);
+	assert.equal(resolveChildModel("anthropic/claude-opus-5-5", enabled), enabled[0]);
+});
+
+test("an exact id or reference wins over a longer id that contains it", () => {
+	assert.equal(resolveChildModel("gpt-6.2-sol", enabled), enabled[2]);
+	assert.equal(resolveChildModel("openai/gpt-6.2-sol", enabled), enabled[2]);
+});
+
+test("ambiguous and unknown names fail with the candidates", () => {
+	assert.throws(
+		() => resolveChildModel("sol", enabled),
+		/Model "sol" matches several enabled models: openai\/gpt-6\.2-sol, openai\/gpt-6\.2-sol-mini\./,
+	);
+	assert.throws(
+		() => resolveChildModel("haiku", enabled),
+		/Unknown model "haiku"\. Enabled models: anthropic\/claude-opus-5-5, /,
+	);
+	assert.throws(() => resolveChildModel("", enabled), /Unknown model ""/);
+	assert.throws(() => resolveChildModel("opus", []), /Enabled models: none\./);
+});

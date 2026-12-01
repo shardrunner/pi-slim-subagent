@@ -2,7 +2,7 @@ import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
 import type { PromptOptions } from "@earendil-works/pi-coding-agent";
-import type { AgentConfig, ThinkingLevel } from "./agents.ts";
+import type { ChildModel, ThinkingLevel } from "./models.ts";
 
 export const DEFAULT_TIMEOUT_SECONDS = 1500;
 export const MAX_TIMEOUT_SECONDS = 7200;
@@ -216,8 +216,8 @@ export function aggregateNestedUsage(usages: readonly UsageStats[]): NestedModel
 export const SUBAGENT_CONTEXT_SYSTEM_PROMPT =
 	"You are running as a subagent. Only your final message is returned to the agent that delegated this task, and nobody can answer questions while you work.";
 
-export function appendAgentSystemPrompt(base: readonly string[], agentSystemPrompt: string): string[] {
-	return [...base, SUBAGENT_CONTEXT_SYSTEM_PROMPT, ...(agentSystemPrompt.trim() ? [agentSystemPrompt] : [])];
+export function appendSubagentNote(base: readonly string[]): string[] {
+	return [...base, SUBAGENT_CONTEXT_SYSTEM_PROMPT];
 }
 
 export function boundFinalHandoff(output: string): string {
@@ -358,7 +358,7 @@ export interface SdkTaskObserver {
 }
 
 export interface SdkTaskRequest {
-	agent: AgentConfig;
+	model: ChildModel;
 	task: string;
 	cwd: string;
 	thinkingLevel?: ThinkingLevel;

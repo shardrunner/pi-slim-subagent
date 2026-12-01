@@ -136,7 +136,7 @@ export function renderDispatchResult(
 		const status = formatResultStatus(r);
 		if (expanded) {
 			const container = new Container();
-			let header = `${icon} ${theme.fg("toolTitle", theme.bold(r.agent))}${theme.fg("muted", ` (${r.agentSource})`)}`;
+			let header = `${icon} ${theme.fg("toolTitle", theme.bold(r.requestedModel))}`;
 			if (isError && status) header += ` ${theme.fg("error", `[${status}]`)}`;
 			container.addChild(new Text(header, 0, 0));
 			container.addChild(new Spacer(1));
@@ -163,7 +163,7 @@ export function renderDispatchResult(
 			return container;
 		}
 
-		let text = `${icon} ${theme.fg("toolTitle", theme.bold(r.agent))}${theme.fg("muted", ` (${r.agentSource})`)}`;
+		let text = `${icon} ${theme.fg("toolTitle", theme.bold(r.requestedModel))}`;
 		if (isError && status) text += ` ${theme.fg("error", `[${status}]`)}`;
 		if (displayItems.length === 0) text += `\n${theme.fg("muted", "(no output)")}`;
 		else {
@@ -229,7 +229,7 @@ export function renderDispatchResult(
 				container.addChild(new Spacer(1));
 				container.addChild(
 					new Text(
-						`${theme.fg("muted", "─── ") + theme.fg("accent", r.agent)} ${rIcon}${
+						`${theme.fg("muted", "─── ") + theme.fg("accent", r.requestedModel)} ${rIcon}${
 							rStatus ? ` ${theme.fg("error", `[${rStatus}]`)}` : ""
 						}`,
 						0,
@@ -272,7 +272,7 @@ export function renderDispatchResult(
 						: theme.fg("success", "✓");
 			const rStatus = formatResultStatus(r);
 			const displayItems = getDisplayItems(r);
-			text += `\n\n${theme.fg("muted", "─── ")}${theme.fg("accent", r.agent)} ${rIcon}${
+			text += `\n\n${theme.fg("muted", "─── ")}${theme.fg("accent", r.requestedModel)} ${rIcon}${
 				r.state !== "queued" && r.state !== "running" && rStatus ? ` ${theme.fg("error", `[${rStatus}]`)}` : ""
 			}`;
 			if (displayItems.length === 0)

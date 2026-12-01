@@ -1,6 +1,6 @@
 import { sharedScheduler, type RunScheduler, type RunSlot } from "./scheduler.ts";
 import type { ResumableSession } from "./resumable-sessions.ts";
-import type { AgentConfig } from "./agents.ts";
+import { modelReference, type ChildModel, type ThinkingLevel } from "./models.ts";
 import {
 	DEFAULT_TIMEOUT_SECONDS,
 	normalizeDispatchTimeoutSeconds,
@@ -11,6 +11,7 @@ import {
 	type SdkTaskResult,
 	type SdkTaskUpdate,
 	type SdkTaskUpdateCallback,
+	type SessionLike,
 	type SdkTiming,
 } from "./sdk-runner-core.ts";
 import {
@@ -27,8 +28,8 @@ export interface SingleResult {
 	state: RunState;
 	/** Internal only; never serialize into tool details. */
 	settlement?: Promise<void>;
-	agent: string;
-	agentSource: "user" | "project" | "unknown";
+	/** The `provider/id` reference of the model this child was dispatched on. */
+	requestedModel: string;
 	task: string;
 	exitCode: number;
 	messages: AgentMessage[];
@@ -60,30 +61,29 @@ export type SdkTaskRunner = (
 ) => Promise<SdkTaskResult>;
 
 export interface SingleAgentRunRequest {
-	agentName: string;
+	model: ChildModel;
 	task: string;
 	cwd?: string;
-	thinkingLevel?: AgentConfig["thinkingLevel"];
+	thinkingLevel?: ThinkingLevel;
 	timeoutSeconds?: number;
-	/** Internal only: a live child session to prompt again; its agent and cwd replace the ones above. */
-	resume?: ResumableSession;
+	/** Internal only: a live child session to prompt again; `model` and `cwd` are the ones it started with. */
+	session?: SessionLike;
 }
 
 export type SdkServicesSource = SdkRunnerServicesSource;
 
 export interface SubagentRunRegistry {
 	start(input: {
-		agent: string;
+		model: string;
 		task: string;
 		cwd: string;
 		timeoutSeconds: number;
-		thinkingLevel?: AgentConfig["thinkingLevel"];
+		thinkingLevel?: ThinkingLevel;
 	}): SdkTaskObserver & { readonly runId: string; finish(): void };
 }
 
 export interface OrchestrationContext {
 	defaultCwd: string;
-	agents: AgentConfig[];
 	sdkServices: SdkServicesSource;
 	signal?: AbortSignal;
 	runTask?: SdkTaskRunner;
@@ -94,17 +94,17 @@ export interface OrchestrationContext {
 export type SingleResultUpdateCallback = (result: SingleResult) => void;
 
 export interface ParallelItemInput {
-	agent: string;
+	model: ChildModel;
 	task: string;
-	resume?: ResumableSession;
+	session?: SessionLike;
 	cwd?: string;
-	thinkingLevel?: AgentConfig["thinkingLevel"];
+	thinkingLevel?: ThinkingLevel;
 	timeoutSeconds?: number;
 }
 
 export interface ParallelRunOptions extends OrchestrationContext {
 	tasks: readonly ParallelItemInput[];
-	topLevelThinkingLevel?: AgentConfig["thinkingLevel"];
+	topLevelThinkingLevel?: ThinkingLevel;
 	topLevelTimeoutSeconds?: number;
 	onUpdate?: (results: SingleResult[]) => void;
 }
@@ -118,9 +118,9 @@ function emptyUsage(): SdkTaskResult["usage"] {
 }
 
 export function selectThinkingLevel(
-	itemThinkingLevel: AgentConfig["thinkingLevel"],
-	topLevelThinkingLevel: AgentConfig["thinkingLevel"],
-): AgentConfig["thinkingLevel"] {
+	itemThinkingLevel: ThinkingLevel | undefined,
+	topLevelThinkingLevel: ThinkingLevel | undefined,
+): ThinkingLevel | undefined {
 	return itemThinkingLevel ?? topLevelThinkingLevel;
 }
 
@@ -186,20 +186,18 @@ function failedSingleResult(result: SingleResult, error: unknown): SingleResult 
 }
 
 function adaptSdkResult(
-	agent: AgentConfig,
-	agentName: string,
+	model: ChildModel,
 	task: string,
 	timeoutSeconds: number,
 	result: SdkTaskResult,
-	kept?: Pick<ResumableSession, "cwd"> & { resumed?: ResumableSession },
+	kept?: { cwd: string; resumed?: SessionLike },
 ): SingleResult {
 	// Nothing disposes a resumed session, so it is handed back even when the runner returned early.
-	const session = result.session ?? kept?.resumed?.session;
+	const session = result.session ?? kept?.resumed;
 	return {
 		state: result.aborted ? "cancelled" : isFailedResult(result) ? "failed" : "succeeded",
 		settlement: result.settlement,
-		agent: agentName,
-		agentSource: agent.source,
+		requestedModel: modelReference(model),
 		task,
 		exitCode: result.exitCode,
 		messages: result.messages,
@@ -217,7 +215,7 @@ function adaptSdkResult(
 		streamingText: result.streamingText,
 		fullOutput: result.fullOutput,
 		progress: result.progress,
-		...(session === undefined || kept === undefined ? {} : { resumable: { agent, cwd: kept.cwd, session } }),
+		...(session === undefined || kept === undefined ? {} : { resumable: { model, cwd: kept.cwd, session } }),
 	};
 }
 
@@ -228,27 +226,9 @@ export async function runSingleAgent(
 ): Promise<SingleResult> {
 	if (typeof context.sdkServices !== "function") void Promise.resolve(context.sdkServices).catch(() => undefined);
 	const timeoutSeconds = selectTimeoutSeconds(request.timeoutSeconds, undefined);
-	const agent = request.resume?.agent ?? context.agents.find((candidate) => candidate.name === request.agentName);
+	const { model } = request;
 
-	if (!agent) {
-		const available = context.agents.map((candidate) => `"${candidate.name}"`).join(", ") || "none";
-		return {
-			state: "failed",
-			agent: request.agentName,
-			agentSource: "unknown",
-			task: request.task,
-			exitCode: 1,
-			messages: [],
-			stderr: `Unknown agent: "${request.agentName}". Available agents: ${available}.`,
-			usage: emptyUsage(),
-			timedOut: false,
-			aborted: false,
-			timeoutSeconds,
-			timing: emptyTiming(),
-		};
-	}
-
-	let currentResult = adaptSdkResult(agent, request.agentName, request.task, timeoutSeconds, {
+	let currentResult = adaptSdkResult(model, request.task, timeoutSeconds, {
 		exitCode: 0,
 		messages: [],
 		trace: [],
@@ -263,11 +243,11 @@ export async function runSingleAgent(
 	try {
 		release = await (context.scheduler ?? sharedScheduler).acquire(context.signal);
 		if (context.signal?.aborted) throw new Error("Subagent was aborted while queued");
-		const cwd = request.resume?.cwd ?? request.cwd ?? context.defaultCwd;
-		// A resumed session keeps the level it started with; the runner reports it once known.
-		const thinkingLevel = request.resume === undefined ? (request.thinkingLevel ?? agent.thinkingLevel) : undefined;
+		const cwd = request.cwd ?? context.defaultCwd;
+		// A resumed session keeps the level it started with; the runner reports the live level once known.
+		const thinkingLevel = request.session === undefined ? request.thinkingLevel : undefined;
 		const activeRun = context.runRegistry?.start({
-			agent: request.agentName,
+			model: modelReference(model),
 			task: request.task,
 			cwd,
 			timeoutSeconds,
@@ -275,17 +255,17 @@ export async function runSingleAgent(
 		});
 		try {
 			const taskRequest: SdkTaskRequest = {
-				agent,
+				model,
 				task: request.task,
 				cwd,
 				thinkingLevel,
 				timeoutSeconds,
 				signal: context.signal,
-				...(request.resume === undefined ? {} : { session: request.resume.session }),
+				...(request.session === undefined ? {} : { session: request.session }),
 				...(activeRun === undefined ? {} : { observer: activeRun }),
 			};
 			const onTaskUpdate = (update: SdkTaskUpdate) => {
-				currentResult = adaptSdkResult(agent, request.agentName, request.task, timeoutSeconds, update);
+				currentResult = adaptSdkResult(model, request.task, timeoutSeconds, update);
 				currentResult.state = "running";
 				if (update.streamingText === undefined && update.text !== undefined) currentResult.streamingText = update.text;
 				onUpdate?.(currentResult);
@@ -299,10 +279,7 @@ export async function runSingleAgent(
 				: await runSdkTask(taskRequest, context.sdkServices, onTaskUpdate);
 			settlement = result.settlement;
 			if (settlement) release.quarantine();
-			return adaptSdkResult(agent, request.agentName, request.task, timeoutSeconds, result, {
-				cwd,
-				resumed: request.resume,
-			});
+			return adaptSdkResult(model, request.task, timeoutSeconds, result, { cwd, resumed: request.session });
 		} finally {
 			if (settlement) {
 				void settlement
@@ -313,7 +290,9 @@ export async function runSingleAgent(
 	} catch (error: unknown) {
 		const failed = failedSingleResult(currentResult, error);
 		// Nothing here disposes a session, so a resumed one is still intact.
-		if (request.resume !== undefined) failed.resumable = request.resume;
+		if (request.session !== undefined) {
+			failed.resumable = { model, cwd: request.cwd ?? context.defaultCwd, session: request.session };
+		}
 		if (context.signal?.aborted) {
 			failed.state = "cancelled";
 			failed.aborted = true;
@@ -353,8 +332,7 @@ async function mapWithConcurrencyLimit<TIn, TOut>(
 function placeholderResult(item: ParallelItemInput, timeoutSeconds: number): SingleResult {
 	return {
 		state: "queued",
-		agent: item.agent,
-		agentSource: "unknown",
+		requestedModel: modelReference(item.model),
 		task: item.task,
 		exitCode: -1,
 		messages: [],
@@ -379,10 +357,10 @@ export async function runParallel(options: ParallelRunOptions): Promise<SingleRe
 		const result = await runSingleAgent(
 			options,
 			{
-				agentName: item.agent,
+				model: item.model,
 				task: item.task,
 				cwd: item.cwd,
-				resume: item.resume,
+				session: item.session,
 				thinkingLevel: selectThinkingLevel(item.thinkingLevel, topLevelThinkingLevel),
 				timeoutSeconds: allResults[index].timeoutSeconds,
 			},

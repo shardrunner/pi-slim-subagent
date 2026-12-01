@@ -20,7 +20,6 @@ import {
 import { Type } from "typebox";
 import register from "./index.ts";
 import { renderDispatchResult } from "./renderers.ts";
-import { parseAgentDefinition, loadAgentsFromDir } from "./agents.ts";
 import { boundWithSpill, formatParallelHandoff } from "./handoffs.ts";
 import {
 	collectSdkTask,
@@ -30,11 +29,10 @@ import {
 } from "./sdk-runner-core.ts";
 import type { SingleResult } from "./sdk-orchestration-core.ts";
 
-function result(agent: string, text: string, failed = false): SingleResult {
+function result(requestedModel: string, text: string, failed = false): SingleResult {
 	return {
 		state: failed ? "failed" : "succeeded",
-		agent,
-		agentSource: "user",
+		requestedModel,
 		task: "test",
 		exitCode: failed ? 1 : 0,
 		messages: [{ role: "assistant", content: [{ type: "text", text }] }],
@@ -129,46 +127,6 @@ test("single handoffs spill to a readable file only when over budget", () => {
 	}
 });
 
-test("frontmatter validates runtime types and distinguishes empty and omitted tools", () => {
-	const parse = (extra = "") =>
-		parseAgentDefinition(
-			`---\nname: scout\ndescription: Read-only scout\n${extra}---\nInspect code.`,
-			"/agents/scout.md",
-			"user",
-		);
-	assert.equal(parse().tools, undefined);
-	assert.deepEqual(parse("tools: []\n").tools, []);
-	assert.deepEqual(parse('tools: ""\n').tools, []);
-	assert.deepEqual(parse("tools: [read, grep]\n").tools, ["read", "grep"]);
-	assert.throws(() => parse("model: 42\n"), /scout.md.*model/);
-	assert.throws(() => parse("tools: [read, invalid]\n"), /scout.md.*tools/);
-	assert.throws(() => parse("tools: 12\n"), /scout.md.*tools/);
-	assert.throws(() => parseAgentDefinition("---\nname: [broken\n---", "bad.md", "user"), /bad.md/);
-});
-
-test("duplicate definitions warn and keep the first source", () => {
-	const root = mkdtempSync(join(tmpdir(), "subagent-agents-"));
-	try {
-		const content = "---\nname: duplicate\ndescription: test\n---\n";
-		const firstPath = join(root, "a.md");
-		const duplicatePath = join(root, "b.md");
-		writeFileSync(firstPath, content);
-		writeFileSync(duplicatePath, content);
-		const warnings: string[] = [];
-		const agents = loadAgentsFromDir(root, "user", (warning) => warnings.push(warning));
-		assert.deepEqual(
-			agents.map((agent) => agent.filePath),
-			[firstPath],
-		);
-		assert.equal(warnings.length, 1);
-		assert.match(warnings[0], /Duplicate agent name "duplicate"/);
-		assert.ok(warnings[0].includes(firstPath));
-		assert.ok(warnings[0].includes(duplicatePath));
-	} finally {
-		rmSync(root, { recursive: true, force: true });
-	}
-});
-
 test(
 	"registered tools execute with the real SDK and resume in-memory sessions until reload",
 	{ timeout: 15_000 },
@@ -195,13 +153,6 @@ test(
 			},
 		} as unknown as ExtensionAPI;
 		try {
-			mkdirSync(join(root, "agents"));
-			writeFileSync(
-				join(root, "agents", "test.md"),
-				"---\nname: test\ndescription: Test agent\nmodel: offline/faux\ntools: []\n---\nKeep answers short.",
-			);
-			const malformedPath = join(root, "agents", "malformed.md");
-			writeFileSync(malformedPath, "---\nname: [broken\n---\n");
 			mkdirSync(join(root, "extensions"));
 			writeFileSync(join(root, "extensions", "forbidden.ts"), 'throw new Error("Child loaded extensions");');
 			const modelRuntime = await ModelRuntime.create({
@@ -216,13 +167,12 @@ test(
 			const parent = SessionManager.create(root, join(root, "parent"));
 			parent.appendMessage({ role: "user", content: "parent", timestamp: Date.now() });
 			parent.appendMessage(fauxAssistantMessage("parent ready"));
-			const notifications: Array<{ message: string; level: string | undefined }> = [];
 			const ctx = {
 				cwd: root,
 				isProjectTrusted: () => true,
 				sessionManager: parent,
-				hasUI: true,
-				ui: { notify: (message: string, level?: string) => notifications.push({ message, level }) },
+				scopedModels: [{ model: faux.getModel() }],
+				modelRegistry: { getAvailable: () => [] },
 			} as unknown as ExtensionToolContext;
 			register(pi, async () => ({ modelRuntime }));
 			for (const name of ["load_subagents", "subagent"]) {
@@ -230,26 +180,12 @@ test(
 			}
 			assert.equal(events.has("tool_result"), false);
 			await events.get("session_start")!({}, ctx);
-			const startupWarning = notifications.find(({ message }) => message.includes(malformedPath));
-			assert.ok(startupWarning, `missing startup warning for ${malformedPath}`);
-			assert.equal(startupWarning.level, "warning");
-			notifications.length = 0;
-			let diagnostic = "";
-			await commands.get("implement-review")!.handler("test", {
-				...ctx,
-				ui: {
-					notify: (message: string) => {
-						diagnostic = message;
-					},
-				},
-			});
-			assert.match(diagnostic, /Missing workflow agent "implementor"/);
 			assert.deepEqual(active, ["read", "load_subagents"]);
 			const invoke = async (name: string, args: Record<string, unknown>) =>
 				tools.get(name)!.execute("call", args, undefined, undefined, ctx);
 			const loaded = await invoke("load_subagents", {});
 			assert.deepEqual(active, ["read", "load_subagents", "subagent"]);
-			assert.match(JSON.stringify(loaded.content), /Available agents:/);
+			assert.match(JSON.stringify(loaded.content), /Models: offline\/faux;/);
 			assert.deepEqual((loaded.details as any).added, ["subagent"]);
 			const alreadyLoaded = await invoke("load_subagents", {});
 			assert.match(JSON.stringify(alreadyLoaded.content), /already enabled/);
@@ -273,9 +209,8 @@ test(
 			assert.doesNotThrow(() => tools.get("subagent")!.renderCall!({}, theme, {} as never).render(80));
 			const schema = tools.get("subagent")!.parameters as { properties: Record<string, unknown> };
 			assert.deepEqual(Object.keys(schema.properties).sort(), [
-				"agent",
-				"agentScope",
 				"cwd",
+				"model",
 				"resume",
 				"task",
 				"tasks",
@@ -287,32 +222,18 @@ test(
 				file.endsWith(".jsonl"),
 			);
 			assert.equal(parentTranscripts.length, 1);
-			faux.setResponses([
-				(context) => {
-					assert.equal(getCurrentTools(context.messages).length, 0);
-					return fauxAssistantMessage("fresh result");
-				},
-			]);
-			const fresh = await invoke("subagent", { agent: "test", task: "fresh task" });
+			faux.setResponses([fauxAssistantMessage("fresh result")]);
+			const fresh = await invoke("subagent", { model: "faux", task: "fresh task" });
 			assert.match(JSON.stringify(fresh.content), /fresh result/);
 			assert.equal(fresh.isError, false);
 			assert.ok(fresh.usage);
 			const freshId = (fresh.details as any).results[0].resumeId;
 			assert.match(freshId, /^[a-f0-9]{6}$/);
 			assert.ok(JSON.stringify(fresh.content).endsWith(`[Subagent id: ${freshId}]"}]`), JSON.stringify(fresh.content));
-			assert.ok(
-				notifications.some(({ message, level }) => level === "warning" && message.includes(malformedPath)),
-				`missing dispatch warning for ${malformedPath}`,
-			);
-			assert.deepEqual(
-				readdirSync(root, { recursive: true, encoding: "utf8" }).filter((file) => file.endsWith(".jsonl")),
-				parentTranscripts,
-			);
-
 			const transcripts = () =>
 				readdirSync(root, { recursive: true, encoding: "utf8" }).filter((file) => file.endsWith(".jsonl"));
 			faux.setResponses([fauxAssistantMessage("remember the codeword walnut")]);
-			const created = await invoke("subagent", { agent: "test", task: "Remember walnut" });
+			const created = await invoke("subagent", { model: "faux", task: "Remember walnut" });
 			assert.equal(created.isError, false);
 			const id = (created.details as any).results[0].resumeId;
 			assert.match(id, /^[a-f0-9]{6}$/);
@@ -327,7 +248,7 @@ test(
 			assert.equal(resumed.isError, false);
 			assert.match(JSON.stringify(resumed.content), /walnut/);
 			assert.equal((resumed.details as any).results[0].resumeId, id);
-			assert.equal((resumed.details as any).results[0].agent, "test");
+			assert.equal((resumed.details as any).results[0].requestedModel, "offline/faux");
 
 			// A parallel batch can mix a resumed subagent with a new one, and either can be resumed afterwards.
 			faux.setResponses([
@@ -339,16 +260,16 @@ test(
 			const batch = await invoke("subagent", {
 				tasks: [
 					{ resume: id, task: "Repeat the codeword" },
-					{ agent: "test", task: "Say hello" },
+					{ model: "faux", task: "Say hello" },
 				],
 			});
 			assert.equal(batch.isError, false);
 			const batchText = (batch.content[0] as { text: string }).text;
-			assert.match(batchText, new RegExp(`1\\. test \\[id: ${id}\\]: completed`));
+			assert.match(batchText, new RegExp(`1\\. offline/faux \\[id: ${id}\\]: completed`));
 			assert.match(batchText, /### Result 1\n\nstill walnut/);
 			assert.match(batchText, /### Result 2\n\nnew agent/);
 			const secondId = (batch.details as any).results[1].resumeId;
-			assert.match(batchText, new RegExp(`2\\. test \\[id: ${secondId}\\]: completed`));
+			assert.match(batchText, new RegExp(`2\\. offline/faux \\[id: ${secondId}\\]: completed`));
 			faux.setResponses([
 				(context) => {
 					assert.match(JSON.stringify(context.messages), /Say hello/);
@@ -359,8 +280,8 @@ test(
 			assert.match(JSON.stringify(secondResumed.content), /second resume/);
 
 			// A rejected call leaves the sessions it named resumable.
-			await assert.rejects(invoke("subagent", { resume: id, agent: "other", task: "x" }), /is agent "test"/);
-			await assert.rejects(invoke("subagent", { resume: id, cwd: root, task: "x" }), /keeps its cwd/);
+			await assert.rejects(invoke("subagent", { resume: id, model: "faux", task: "x" }), /keeps its model/);
+			await assert.rejects(invoke("subagent", { resume: id, cwd: root, task: "x" }), /keeps its model, cwd/);
 			await assert.rejects(
 				invoke("subagent", {
 					tasks: [
@@ -379,12 +300,12 @@ test(
 				}),
 				/still running/,
 			);
-			await assert.rejects(invoke("subagent", { tasks: [{ task: "x" }] }), /Provide agent/);
+			await assert.rejects(invoke("subagent", { tasks: [{ task: "x" }] }), /Provide model/);
 			await assert.rejects(
-				invoke("subagent", { resume: id, tasks: [{ agent: "test", task: "x" }] }),
+				invoke("subagent", { resume: id, tasks: [{ model: "faux", task: "x" }] }),
 				/put resume on the task/,
 			);
-			await assert.rejects(invoke("subagent", { resume: id, cwd: "/nonexistent", task: "x" }), /keeps its cwd/);
+			await assert.rejects(invoke("subagent", { resume: id, cwd: "/nonexistent", task: "x" }), /keeps its model, cwd/);
 			faux.setResponses([fauxAssistantMessage("walnut once more")]);
 			const afterRejections = await invoke("subagent", { resume: id, task: "And again?" });
 			assert.match(JSON.stringify(afterRejections.content), /walnut once more/);
@@ -394,7 +315,7 @@ test(
 			faux.setResponses([
 				() => new Promise((resolve) => (finishSlowReply = () => resolve(fauxAssistantMessage("too late")))),
 			]);
-			const slow = await invoke("subagent", { agent: "test", task: "Take your time", timeoutSeconds: 0.05 });
+			const slow = await invoke("subagent", { model: "faux", task: "Take your time", timeoutSeconds: 0.05 });
 			assert.equal(slow.isError, true);
 			assert.equal((slow.details as any).results[0].timedOut, true);
 			const slowId = (slow.details as any).results[0].resumeId;
@@ -420,43 +341,42 @@ test(
 			await events.get("session_start")!({ reason: "reload" }, ctx);
 			await assert.rejects(invoke("subagent", { resume: id, task: "What was the codeword?" }), /Unknown subagent id/);
 
-			const failure = await invoke("subagent", { agent: "missing", task: "test" });
-			assert.equal(failure.isError, true);
-			assert.equal((failure.details as any).results[0].state, "failed");
-			assert.ok(failure.usage);
-			const failureText = (failure.content[0] as { text: string }).text;
-			assert.ok(
-				failureText.startsWith('Agent failed: Unknown agent: "missing". Available agents: "test".'),
-				failureText,
-			);
-			// A failed dispatch names skipped agent definitions, which may be why the agent is missing.
-			assert.ok(failureText.includes(malformedPath), failureText);
-			assert.equal((failure.details as any).results[0].resumeId, undefined);
-			assert.equal((failure.details as any).mode, "single");
-			assert.deepEqual((failure.details as any).results[0].usage, createEmptyUsage());
-			faux.setResponses([fauxAssistantMessage("parallel success")]);
-			const mixed = await invoke("subagent", {
-				tasks: [
-					{ agent: "test", task: "test" },
-					{ agent: "missing", task: "test" },
-				],
-			});
-			assert.equal(mixed.isError, true);
-			assert.deepEqual(
-				(mixed.details as any).results.map((item: any) => item.state),
-				["succeeded", "failed"],
-			);
-			assert.ok(mixed.usage);
+			// An unknown model fails the whole call before any child starts.
 			await assert.rejects(
-				invoke("subagent", { agent: "test", task: "one", tasks: [{ agent: "test", task: "two" }] }),
+				invoke("subagent", { model: "missing", task: "test" }),
+				/Unknown model "missing"\. Enabled models: offline\/faux\./,
+			);
+			await assert.rejects(
+				invoke("subagent", {
+					tasks: [
+						{ model: "faux", task: "test" },
+						{ model: "missing", task: "test" },
+					],
+				}),
+				/Unknown model "missing"/,
+			);
+			assert.equal(faux.getPendingResponseCount(), 0);
+			// Without enabledModels, any available model can be named.
+			const unscoped = { ...ctx, scopedModels: [], modelRegistry: { getAvailable: () => [faux.getModel()] } };
+			faux.setResponses([fauxAssistantMessage("unscoped result")]);
+			const unscopedResult = await tools
+				.get("subagent")!
+				.execute("call", { model: "offline/faux", task: "test" }, undefined, undefined, unscoped as never);
+			assert.match(JSON.stringify(unscopedResult.content), /unscoped result/);
+			const unscopedLoader = await tools
+				.get("load_subagents")!
+				.execute("call", {}, undefined, undefined, unscoped as never);
+			assert.match(JSON.stringify(unscopedLoader.content), /No enabledModels are configured/);
+			await assert.rejects(
+				invoke("subagent", { model: "faux", task: "one", tasks: [{ model: "faux", task: "two" }] }),
 				/exactly one/,
 			);
 			await assert.rejects(
-				invoke("subagent", { chain: [{ agent: "test", task: "one" }] }),
+				invoke("subagent", { chain: [{ model: "faux", task: "one" }] }),
 				/chain mode is no longer supported/i,
 			);
 			await assert.rejects(
-				invoke("subagent", { agent: "test", task: "one", chain: [] }),
+				invoke("subagent", { model: "faux", task: "one", chain: [] }),
 				/chain mode is no longer supported/i,
 			);
 			await events.get("session_shutdown")!({}, ctx);
@@ -550,7 +470,7 @@ test(
 						for (const name of names) assert.ok(declared.includes(name), name);
 						return call("probe");
 					},
-					call("subagent", { agent: "missing", task: "test" }),
+					call("subagent", { model: faux.getModel().id, task: "test" }),
 					fauxAssistantMessage("done"),
 				]);
 				await session.prompt("Test orchestration without children");
@@ -565,7 +485,7 @@ test(
 				assert.equal(failure.isError, true);
 				assert.equal((failure.details as any).results[0].state, "failed");
 				assert.ok(failure.usage);
-				assert.match(JSON.stringify(failure.content), /Unknown agent/);
+				assert.match(JSON.stringify(failure.content), /Must not start a child/);
 			} finally {
 				session.dispose();
 			}
@@ -636,13 +556,7 @@ test(
 				const controller = new AbortController();
 				const pending = collectSdkTask(
 					{
-						agent: {
-							name: "test",
-							description: "test",
-							source: "user",
-							filePath: join(root, "test.md"),
-							systemPrompt: "",
-						},
+						model: faux.getModel(),
 						task: "must not run",
 						cwd: root,
 						signal: controller.signal,
@@ -678,7 +592,7 @@ test("renderers show active state and render completed output only once", () => 
 	const running = { ...result("test", ""), state: "running" as const, toolCalls: [] };
 	const partial = {
 		content: [{ type: "text" as const, text: "working" }],
-		details: { mode: "single" as const, agentScope: "user" as const, projectAgentsDir: null, results: [running] },
+		details: { mode: "single" as const, results: [running] },
 	};
 	assert.match(renderDispatchResult(partial, { expanded: false, isPartial: true }, theme).render(80).join("\n"), /⏳/);
 	const parallel = { ...partial, details: { ...partial.details, mode: "parallel" as const } };

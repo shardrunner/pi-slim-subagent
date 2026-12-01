@@ -14,7 +14,7 @@ import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
-import type { AgentConfig } from "./agents.ts";
+import type { ChildModel } from "./models.ts";
 import { DEFAULT_TIMEOUT_SECONDS } from "./sdk-runner-core.ts";
 import { createChildResourceLoader, createSdkRunnerServices, type SdkRunnerServices } from "./sdk-runner.ts";
 import {
@@ -25,7 +25,6 @@ import {
 	type SingleResult,
 } from "./sdk-orchestration-core.ts";
 
-export const SMOKE_AGENT_NAME = "sdk-smoke";
 export const DEFAULT_SMOKE_TIMEOUT_SECONDS = DEFAULT_TIMEOUT_SECONDS;
 export const DEFAULT_TIMEOUT_SMOKE_SECONDS = 0.2;
 export const DEFAULT_CANCELLATION_DELAY_MS = 100;
@@ -148,17 +147,11 @@ function scratchCwd(options: SmokeOptions): string {
 	return options.scratchCwd ?? os.tmpdir();
 }
 
-async function createSmokeAgent(options: SmokeOptions, tools: string[]): Promise<AgentConfig> {
-	return {
-		name: SMOKE_AGENT_NAME,
-		description: "Explicit live SDK smoke test",
-		source: "user",
-		filePath: new URL(import.meta.url).pathname,
-		model: smokeModel(options),
-		tools,
-		systemPrompt:
-			"This is a controlled SDK smoke test. Keep responses concise. Do not modify files. Follow the exact task wording.",
-	};
+async function resolveSmokeModel(options: SmokeOptions, services: SdkRunnerServices): Promise<ChildModel> {
+	const { resolveCliModel } = await import("@earendil-works/pi-coding-agent");
+	const resolved = resolveCliModel({ cliModel: smokeModel(options), modelRuntime: services.modelRuntime });
+	if (!resolved.model) throw new Error(resolved.error ?? "Smoke model could not be resolved");
+	return resolved.model;
 }
 
 function metricsForResult(result: SingleResult): SmokeMetrics {
@@ -183,7 +176,7 @@ export function reportMetrics(result: SingleResult): SmokeMetrics {
 function summarizeResult(result: SingleResult): SmokeResultSummary {
 	const output = getCurrentOutput(result);
 	return {
-		agent: result.agent,
+		agent: result.requestedModel,
 		task: result.task,
 		output: isFailedResult(result) ? result.errorMessage || output || "(no output)" : output || "(no output)",
 		exitCode: result.exitCode,
@@ -382,7 +375,6 @@ export async function inspectChildResources(options: SmokeOptions = {}): Promise
 		cwd,
 		agentDir,
 		settingsManager,
-		agentSystemPrompt: "",
 	});
 	await loader.reload();
 
@@ -429,15 +421,6 @@ export async function runResourceCheck(options: SmokeOptions = {}): Promise<Smok
 	};
 }
 
-function contextFor(agent: AgentConfig, services: SdkRunnerServices, cwd: string, signal?: AbortSignal) {
-	return {
-		defaultCwd: cwd,
-		agents: [agent],
-		sdkServices: services,
-		signal,
-	};
-}
-
 /** The smoke harness never resumes a child, so it releases each session itself. */
 function releaseSession<T extends SingleResult>(result: T): T {
 	void Promise.resolve(result.settlement)
@@ -451,18 +434,14 @@ async function runSingle(
 	services: SdkRunnerServices,
 	task: string,
 	requestCwd: string,
-	tools: string[],
 	timeoutSeconds: number,
 	signal?: AbortSignal,
 ): Promise<SingleResult> {
-	const agent = await createSmokeAgent(options, tools);
 	return releaseSession(
-		await runSingleAgent(contextFor(agent, services, requestCwd, signal), {
-			agentName: SMOKE_AGENT_NAME,
-			task,
-			cwd: requestCwd,
-			timeoutSeconds,
-		}),
+		await runSingleAgent(
+			{ defaultCwd: requestCwd, sdkServices: services, signal },
+			{ model: await resolveSmokeModel(options, services), task, cwd: requestCwd, timeoutSeconds },
+		),
 	);
 }
 
@@ -504,7 +483,6 @@ export async function runSingleHi(options: SmokeOptions = {}): Promise<SmokeRepo
 			runtime.services,
 			"hi",
 			smokeCwd(options),
-			[],
 			options.timeoutSeconds ?? DEFAULT_SMOKE_TIMEOUT_SECONDS,
 		);
 	});
@@ -517,16 +495,15 @@ export async function runParallelHi(options: SmokeOptions = {}): Promise<SmokeRe
 	const { observed } = await observeSmoke(async () => {
 		const runtime = await createServices();
 		serviceInitMs = runtime.serviceInitMs;
-		const agent = await createSmokeAgent(options, []);
+		const model = await resolveSmokeModel(options, runtime.services);
 		const results = await runParallel({
 			tasks: [
-				{ agent: SMOKE_AGENT_NAME, task: "hi" },
-				{ agent: SMOKE_AGENT_NAME, task: "hi" },
-				{ agent: SMOKE_AGENT_NAME, task: "hi" },
+				{ model, task: "hi" },
+				{ model, task: "hi" },
+				{ model, task: "hi" },
 			],
 			topLevelTimeoutSeconds: options.timeoutSeconds ?? DEFAULT_SMOKE_TIMEOUT_SECONDS,
 			defaultCwd: smokeCwd(options),
-			agents: [agent],
 			sdkServices: runtime.services,
 		});
 		return results.map(releaseSession);
@@ -545,17 +522,9 @@ export async function runTimeoutSmoke(options: SmokeOptions = {}): Promise<Smoke
 			runtime.services,
 			TIMEOUT_TASK,
 			scratchCwd(options),
-			["bash"],
 			options.timeoutSeconds ?? DEFAULT_TIMEOUT_SMOKE_SECONDS,
 		);
-		const followUp = await runSingle(
-			options,
-			runtime.services,
-			"hi",
-			smokeCwd(options),
-			[],
-			DEFAULT_SMOKE_TIMEOUT_SECONDS,
-		);
+		const followUp = await runSingle(options, runtime.services, "hi", smokeCwd(options), DEFAULT_SMOKE_TIMEOUT_SECONDS);
 		return [first, followUp];
 	});
 	const results = observed.value && Array.isArray(observed.value) ? observed.value : [];
@@ -585,21 +554,13 @@ export async function runCancellationSmoke(options: SmokeOptions = {}): Promise<
 				runtime.services,
 				CANCELLATION_TASK,
 				scratchCwd(options),
-				["bash"],
 				DEFAULT_SMOKE_TIMEOUT_SECONDS,
 				controller.signal,
 			);
 		} finally {
 			clearTimeout(abortTimer);
 		}
-		const followUp = await runSingle(
-			options,
-			runtime.services,
-			"hi",
-			smokeCwd(options),
-			[],
-			DEFAULT_SMOKE_TIMEOUT_SECONDS,
-		);
+		const followUp = await runSingle(options, runtime.services, "hi", smokeCwd(options), DEFAULT_SMOKE_TIMEOUT_SECONDS);
 		return [first, followUp];
 	});
 	const results = observed.value && Array.isArray(observed.value) ? observed.value : [];
@@ -680,7 +641,6 @@ export async function runBenchmark(options: SmokeOptions = {}): Promise<Benchmar
 					runtime.services,
 					"hi",
 					smokeCwd(options),
-					[],
 					options.timeoutSeconds ?? DEFAULT_SMOKE_TIMEOUT_SECONDS,
 				),
 			);

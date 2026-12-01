@@ -12,14 +12,8 @@ import {
 } from "./sdk-runner-core.ts";
 import { runParallel } from "./sdk-orchestration-core.ts";
 
-const agent = {
-	name: "test",
-	description: "test",
-	source: "user" as const,
-	filePath: "/tmp/test.md",
-	systemPrompt: "",
-};
-const request: SdkTaskRequest = { agent, task: "test", cwd: tmpdir(), timeoutSeconds: 0.01 };
+const model = { provider: "test", id: "test" };
+const request: SdkTaskRequest = { model, task: "test", cwd: tmpdir(), timeoutSeconds: 0.01 };
 
 test("line and byte bounds hold even for very small budgets", () => {
 	for (let maxLines = 1; maxLines < 8; maxLines++) {
@@ -35,9 +29,8 @@ test("active parallel updates never advertise a successful completion", async ()
 	let sawUpdate = false;
 	await runParallel({
 		defaultCwd: tmpdir(),
-		agents: [agent],
 		sdkServices: { modelRuntime: {} as import("@earendil-works/pi-coding-agent").ModelRuntime },
-		tasks: [{ agent: "test", task: "test" }],
+		tasks: [{ model, task: "test" }],
 		runTask: async (_request, _services, update) => {
 			const result = {
 				exitCode: 0,
@@ -196,7 +189,7 @@ test("an unsettled abort is bounded and late cleanup cannot mutate the result", 
 
 test("session shutdown preserves unsettled run evidence until its owner finishes", () => {
 	const registry = new ActiveRunRegistry();
-	const handle = registry.start({ agent: "test", task: "test", cwd: tmpdir(), timeoutSeconds: 1 });
+	const handle = registry.start({ model: "test", task: "test", cwd: tmpdir(), timeoutSeconds: 1 });
 	handle.observeEvent({ phase: "cleanup" });
 	registry.shutdown({ preserveActive: true });
 	assert.equal(registry.get(handle.runId).phase, "cleanup");

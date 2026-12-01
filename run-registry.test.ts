@@ -4,7 +4,7 @@ import { ActiveRunRegistry, RUN_TAIL_MAX_BYTES, RUN_TAIL_MAX_LINES } from "./run
 
 function startInput() {
 	return {
-		agent: "scout",
+		model: "scout",
 		task: "Inspect the implementation",
 		cwd: "/work/project",
 		timeoutSeconds: 120,
@@ -23,7 +23,7 @@ test("keeps active runs in the owning registry instance", () => {
 	const listed = owner.list();
 	assert.equal(listed.length, 1);
 	assert.equal(listed[0].runId, run.runId);
-	assert.equal(listed[0].agent, "scout");
+	assert.equal(listed[0].model, "scout");
 	assert.equal(listed[0].status, "active");
 	assert.equal(listed[0].startedAt, 1_000);
 	assert.equal(listed[0].lastOutputAt, undefined);
@@ -123,7 +123,7 @@ test("requires a unique run-id prefix for detail lookup", () => {
 	const ids = ["abc111", "abc222"];
 	const registry = new ActiveRunRegistry({ runId: () => ids.shift()! });
 	registry.start(startInput());
-	registry.start({ ...startInput(), agent: "reviewer" });
+	registry.start({ ...startInput(), model: "reviewer" });
 	assert.throws(() => registry.get("abc"), /ambiguous/i);
 	assert.equal(registry.get("abc1").runId, "abc111");
 	assert.throws(() => registry.get("missing"), /not found/i);

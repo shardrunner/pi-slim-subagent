@@ -21,7 +21,6 @@
 		"*.ts",
 		"!*.test.ts",
 		"!sdk-smoke.ts",
-		"examples/",
 		"README.md",
 		"SECURITY.md",
 		"LICENSE",

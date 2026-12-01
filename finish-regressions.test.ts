@@ -13,13 +13,7 @@ import {
 } from "./sdk-runner-core.ts";
 import type { ModelRuntime } from "@earendil-works/pi-coding-agent";
 
-const agent = {
-	name: "test",
-	description: "test",
-	source: "user" as const,
-	filePath: "/tmp/test.md",
-	systemPrompt: "",
-};
+const model = { provider: "test", id: "test" };
 
 test("a batch returns failures instead of waiting behind quarantined capacity", async () => {
 	const controller = new AbortController();
@@ -33,11 +27,10 @@ test("a batch returns failures instead of waiting behind quarantined capacity", 
 	try {
 		const results = await runParallel({
 			defaultCwd: "/tmp",
-			agents: [agent],
 			scheduler,
 			signal: controller.signal,
 			sdkServices: { modelRuntime: {} as ModelRuntime },
-			tasks: Array.from({ length: 8 }, () => ({ agent: "test", task: "test" })),
+			tasks: Array.from({ length: 8 }, () => ({ model, task: "test" })),
 			runTask: async () => {
 				started++;
 				return {
@@ -130,7 +123,7 @@ test("literal truncation markers do not stop streaming and real truncation reset
 		dispose: () => {},
 	};
 	const result = await collectSdkTask(
-		{ agent, task: "test", cwd: "/tmp", timeoutSeconds: 1 },
+		{ model, task: "test", cwd: "/tmp", timeoutSeconds: 1 },
 		session,
 		(update) => {
 			if (update.streamingText !== undefined) updates.push(update.streamingText);
