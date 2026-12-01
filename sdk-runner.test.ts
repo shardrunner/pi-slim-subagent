@@ -24,7 +24,6 @@ import {
 import {
 	aggregateNestedUsage,
 	appendAgentSystemPrompt,
-	CONCISE_HANDOFF_SYSTEM_PROMPT,
 	boundCombinedHandoffs,
 	boundFinalHandoff,
 	boundText,
@@ -284,9 +283,8 @@ test("appends the selected agent prompt after the normal resource prompt", () =>
 		"base",
 		"context",
 		" selected agent ",
-		CONCISE_HANDOFF_SYSTEM_PROMPT,
 	]);
-	assert.deepEqual(appendAgentSystemPrompt(["base"], "   "), ["base", CONCISE_HANDOFF_SYSTEM_PROMPT]);
+	assert.deepEqual(appendAgentSystemPrompt(["base"], "   "), ["base"]);
 });
 
 test("shares the empty usage initializer for new result boundaries", () => {

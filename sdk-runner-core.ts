@@ -168,8 +168,6 @@ export const COMBINED_HANDOFF_MAX_BYTES = 50 * 1024;
 export const COMBINED_HANDOFF_MAX_LINES = 2000;
 export const SUBAGENT_DISPATCH_GUIDANCE =
 	"Use narrow, focused work packages with clear instructions. Avoid running expensive operations, such as builds, in parallel.";
-export const CONCISE_HANDOFF_SYSTEM_PROMPT =
-	"Unless the task asks otherwise, return a concise final handoff. Lead with the outcome. Include only actionable findings or changes, exact evidence or paths needed, and validation status. Cite paths and line ranges instead of pasting file contents or long command output. Omit exploration narrative, repeated task context, and generic advice.";
 
 export function createEmptyUsage(): UsageStats {
 	return {
@@ -217,7 +215,7 @@ export function aggregateNestedUsage(usages: readonly UsageStats[]): NestedModel
 }
 
 export function appendAgentSystemPrompt(base: readonly string[], agentSystemPrompt: string): string[] {
-	return [...base, ...(agentSystemPrompt.trim() ? [agentSystemPrompt] : []), CONCISE_HANDOFF_SYSTEM_PROMPT];
+	return [...base, ...(agentSystemPrompt.trim() ? [agentSystemPrompt] : [])];
 }
 
 export function boundFinalHandoff(output: string): string {
