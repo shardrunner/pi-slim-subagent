@@ -78,7 +78,6 @@ import {
 	ADVANCED_SUBAGENT_TOOL_NAME,
 	COMPACT_SUBAGENT_TOOL_NAME,
 } from "./tool-names.ts";
-const MAX_PARALLEL_TASKS = 8;
 const DETAILS_TEXT_MAX_BYTES = 2 * 1024;
 const DETAILS_TEXT_MAX_LINES = 80;
 const DETAILS_TOOL_CALL_LIMIT = 32;
@@ -531,7 +530,7 @@ export default function (pi: ExtensionAPI, sdkServices = createLazySdkRunnerServ
 			"Set thinkingLevel per dispatch; parallel items may override the top-level default.",
 			`Default agent scope is "user" (from ${path.join(getAgentDir(), "agents")}).`,
 			`To enable project-local agents in ${CONFIG_DIR_NAME}/agents, set agentScope: "both" (or "project").`,
-			`Each final handoff is capped at ${FINAL_HANDOFF_MAX_LINES} lines or ${FINAL_HANDOFF_MAX_BYTES} bytes; combined parallel output is capped at ${COMBINED_HANDOFF_MAX_LINES} lines or ${COMBINED_HANDOFF_MAX_BYTES} bytes.`,
+			`Each final handoff is capped at ${FINAL_HANDOFF_MAX_LINES} lines or ${FINAL_HANDOFF_MAX_BYTES} bytes; combined parallel output is capped at ${COMBINED_HANDOFF_MAX_LINES} lines or ${COMBINED_HANDOFF_MAX_BYTES} bytes, split evenly across tasks, so larger batches leave less output per task.`,
 			"Omit cwd, thinkingLevel, timeoutSeconds, and agentScope when their defaults are intended.",
 		].join(" "),
 		parameters: SubagentParams,
@@ -770,9 +769,6 @@ export default function (pi: ExtensionAPI, sdkServices = createLazySdkRunnerServ
 			}
 
 			if (params.tasks && params.tasks.length > 0) {
-				if (params.tasks.length > MAX_PARALLEL_TASKS)
-					throw new Error(`Too many parallel tasks (${params.tasks.length}). Max is ${MAX_PARALLEL_TASKS}.`);
-
 				const startedAt = performance.now();
 				const tasks: ParallelItemInput[] = params.tasks.map((item) => ({
 					...item,

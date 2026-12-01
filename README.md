@@ -129,11 +129,10 @@ Inspect the requested scope and return concise, evidence-backed findings.
 | Boundary                    | Policy                                                                              |
 | --------------------------- | ----------------------------------------------------------------------------------- |
 | Concurrent child sessions   | 4 shared across single dispatches and batches in a loaded extension module instance |
-| Parallel batch              | At most 8 tasks                                                                     |
 | Default task timeout        | 1500 seconds (25 minutes), including SDK setup after admission                      |
 | Advanced timeout override   | Finite positive seconds, at most 7200                                               |
 | Individual final handoff    | 24 KiB / 600 lines                                                                  |
-| Combined parallel handoff   | 50 KiB / 2000 lines, preserving every agent's status and a fair output share        |
+| Combined parallel handoff   | 50 KiB / 2000 lines, shared evenly across the batch; no task-count cap              |
 | Retained collector messages | Up to 32 messages / 64 KiB; SDK context management is separate                      |
 | Run tail                    | 32 KiB / 200 lines in memory                                                        |
 

@@ -9,7 +9,7 @@ import { formatResultStatus, getCurrentOutput, isFailedResult, type SingleResult
 
 /** Reserve every agent's status before sharing the remaining output budget fairly. */
 export function formatParallelHandoff(results: readonly SingleResult[]): string {
-	if (results.length === 0 || results.length > 8) throw new Error("Parallel handoff requires 1–8 results");
+	if (results.length === 0) throw new Error("Parallel handoff requires at least one result");
 	const labels = results.map(
 		(r, i) =>
 			`${i + 1}. ${boundText(r.agent, { maxBytes: 256, maxLines: 1 })}: ${isFailedResult(r) ? "failed" : "completed"}${isFailedResult(r) ? ` (${boundText(formatResultStatus(r) ?? "failed", { maxBytes: 128, maxLines: 1 })})` : ""}`,
@@ -25,6 +25,8 @@ export function formatParallelHandoff(results: readonly SingleResult[]): string 
 		FINAL_HANDOFF_MAX_LINES,
 		Math.floor((COMBINED_HANDOFF_MAX_LINES - summary.split("\n").length - results.length * 5) / results.length),
 	);
+	if (maxBytes < 1 || maxLines < 1)
+		throw new Error(`Parallel handoff has no output budget left for ${results.length} results`);
 	return (
 		summary +
 		results
