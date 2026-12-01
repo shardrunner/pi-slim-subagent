@@ -319,29 +319,26 @@ async function runSdkTaskImpl(
 ): Promise<SdkTaskResult> {
 	const now = options.now ?? (() => performance.now());
 	const startedAt = now();
-	// Paths that return before prompting leave a resumed session untouched, so hand it back.
-	const untouched = (result: SdkTaskResult): SdkTaskResult =>
-		request.session === undefined ? result : { ...result, session: request.session };
 	observeServiceSource(services);
 	try {
 		normalizeTimeoutSeconds(request.timeoutSeconds);
 	} catch (error: unknown) {
-		return untouched(setupFailure(startedAt, 0, error, request, undefined, now));
+		return setupFailure(startedAt, 0, error, request, undefined, now);
 	}
 
 	if (request.signal?.aborted) {
-		return untouched({
+		return {
 			...setupFailure(startedAt, 0, new Error("Subagent was aborted"), request, undefined, now),
 			errorMessage: undefined,
 			stopReason: "aborted",
-		});
+		};
 	}
 
 	let cancellation: SdkTaskCancellation;
 	try {
 		cancellation = createSdkTaskCancellation(request, options.timerApi);
 	} catch (error: unknown) {
-		return untouched(setupFailure(startedAt, 0, error, request, undefined, now));
+		return setupFailure(startedAt, 0, error, request, undefined, now);
 	}
 
 	const sessionSetupStartedAt = now();
@@ -406,7 +403,8 @@ async function runSdkTaskImpl(
 		cancellation.cleanup();
 		let disposeError: unknown;
 		try {
-			await session.dispose();
+			// A resumed session was not touched and stays with its owner.
+			if (request.session === undefined) await session.dispose();
 		} catch (errorDuringDispose: unknown) {
 			disposeError = errorDuringDispose;
 		}

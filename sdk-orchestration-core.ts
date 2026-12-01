@@ -193,8 +193,10 @@ function adaptSdkResult(
 	task: string,
 	timeoutSeconds: number,
 	result: SdkTaskResult,
-	cwd?: string,
+	kept?: Pick<ResumableSession, "cwd"> & { resumed?: ResumableSession },
 ): SingleResult {
+	// A resumed session the runner did not return is intact unless its cleanup is still pending.
+	const session = result.session ?? (result.settlement === undefined ? kept?.resumed?.session : undefined);
 	return {
 		state: result.aborted ? "cancelled" : isFailedResult(result) ? "failed" : "succeeded",
 		settlement: result.settlement,
@@ -217,9 +219,7 @@ function adaptSdkResult(
 		streamingText: result.streamingText,
 		fullOutput: result.fullOutput,
 		progress: result.progress,
-		...(result.session === undefined || cwd === undefined
-			? {}
-			: { resumable: { agent, cwd, session: result.session } }),
+		...(session === undefined || kept === undefined ? {} : { resumable: { agent, cwd: kept.cwd, session } }),
 	};
 }
 
@@ -262,7 +262,6 @@ export async function runSingleAgent(
 
 	let release: RunSlot | undefined;
 	let settlement: Promise<void> | undefined;
-	let dispatched = false;
 	try {
 		release = await (context.scheduler ?? sharedScheduler).acquire(context.signal);
 		if (context.signal?.aborted) throw new Error("Subagent was aborted while queued");
@@ -293,16 +292,19 @@ export async function runSingleAgent(
 				if (update.streamingText === undefined && update.text !== undefined) currentResult.streamingText = update.text;
 				onUpdate?.(currentResult);
 			};
-			const services = context.runTask
-				? await (typeof context.sdkServices === "function" ? context.sdkServices() : context.sdkServices)
-				: undefined;
-			dispatched = true;
 			const result = context.runTask
-				? await context.runTask(taskRequest, services as SdkRunnerServices, onTaskUpdate)
+				? await context.runTask(
+						taskRequest,
+						await (typeof context.sdkServices === "function" ? context.sdkServices() : context.sdkServices),
+						onTaskUpdate,
+					)
 				: await runSdkTask(taskRequest, context.sdkServices, onTaskUpdate);
 			settlement = result.settlement;
 			if (settlement) release.quarantine();
-			return adaptSdkResult(agent, request.agentName, request.task, timeoutSeconds, result, cwd);
+			return adaptSdkResult(agent, request.agentName, request.task, timeoutSeconds, result, {
+				cwd,
+				resumed: request.resume,
+			});
 		} finally {
 			if (settlement) {
 				void settlement
@@ -312,8 +314,8 @@ export async function runSingleAgent(
 		}
 	} catch (error: unknown) {
 		const failed = failedSingleResult(currentResult, error);
-		// A run that never reached its session leaves a resumed one intact.
-		if (request.resume !== undefined && !dispatched) failed.resumable = request.resume;
+		// Nothing here disposes a session, so a resumed one is still intact.
+		if (request.resume !== undefined) failed.resumable = request.resume;
 		if (context.signal?.aborted) {
 			failed.state = "cancelled";
 			failed.aborted = true;

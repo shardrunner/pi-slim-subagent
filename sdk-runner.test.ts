@@ -25,8 +25,6 @@ import {
 	aggregateNestedUsage,
 	appendAgentSystemPrompt,
 	SUBAGENT_CONTEXT_SYSTEM_PROMPT,
-	boundCombinedHandoffs,
-	boundFinalHandoff,
 	boundText,
 	collectSdkTask,
 	createEmptyUsage,
@@ -119,20 +117,6 @@ test("bounds text by aggregate UTF-8 byte and line budgets", () => {
 	});
 	assert.equal(boundedByLines.split("\n").length <= 5, true);
 	assert.equal(boundedByLines.endsWith("[Output truncated.]"), true);
-});
-
-test("gives individual and combined handoffs distinct safety budgets", () => {
-	const output = Array.from({ length: 3000 }, (_, index) => `finding ${index}: ${"x".repeat(40)}`).join("\n");
-	const individual = boundFinalHandoff(output);
-	const combined = boundCombinedHandoffs(output);
-
-	assert.equal(Buffer.byteLength(individual, "utf8") <= 24 * 1024, true);
-	assert.equal(individual.split("\n").length <= 600, true);
-	assert.match(individual, /\[Output truncated\.\]$/);
-	assert.equal(Buffer.byteLength(combined, "utf8") > 24 * 1024, true);
-	assert.equal(Buffer.byteLength(combined, "utf8") <= 50 * 1024, true);
-	assert.equal(combined.split("\n").length <= 2000, true);
-	assert.match(combined, /\[Output truncated\.\]$/);
 });
 
 test("aggregates nested model usage in Pi's standard usage shape", () => {
@@ -1801,20 +1785,6 @@ test("resumes an existing child session without creating or disposing one", asyn
 	assert.equal(session.disposeCalls, 0);
 });
 
-test("hands back an untouched resumed session when the dispatch is already aborted", async () => {
-	const session = new FakeSession();
-	const controller = new AbortController();
-	controller.abort();
-	const result = await runSdkTask(
-		request({ keepSession: true, session, signal: controller.signal }),
-		{} as SdkRunnerServices,
-	);
-	assert.equal(result.aborted, true);
-	assert.equal(result.session, session);
-	assert.deepEqual(session.promptCalls, []);
-	assert.equal(session.disposeCalls, 0);
-});
-
 test("orchestration keeps child sessions only on request and resumes with the stored agent and cwd", async () => {
 	const session = new FakeSession();
 	const requests: SdkTaskRequest[] = [];
@@ -1849,29 +1819,34 @@ test("orchestration keeps child sessions only on request and resumes with the st
 	assert.equal(resumed.state, "succeeded");
 });
 
-test("orchestration hands back a resumed session that was aborted while queued", async () => {
+test("orchestration hands back a resumed session unless its cleanup is still pending", async () => {
 	const session = new FakeSession();
+	const resume = { agent: orchestrationAgent("luna"), cwd: "/work", session };
+	const run = (runTask: () => Promise<SdkTaskResult>, signal?: AbortSignal) =>
+		runSingleAgent(
+			{ defaultCwd: "/parent", agents: [], sdkServices: {} as SdkRunnerServices, signal, keepSessions: true, runTask },
+			{ agentName: "luna", task: "second", resume },
+		);
+
 	const controller = new AbortController();
 	controller.abort();
-	const resume = { agent: orchestrationAgent("luna"), cwd: "/work", session };
 	let ran = false;
-	const result = await runSingleAgent(
-		{
-			defaultCwd: "/parent",
-			agents: [],
-			sdkServices: {} as SdkRunnerServices,
-			signal: controller.signal,
-			keepSessions: true,
-			runTask: async () => {
-				ran = true;
-				return sdkResult("unreachable");
-			},
-		},
-		{ agentName: "luna", task: "second", resume },
-	);
+	const queued = await run(async () => {
+		ran = true;
+		return sdkResult("unreachable");
+	}, controller.signal);
 	assert.equal(ran, false);
-	assert.equal(result.aborted, true);
-	assert.equal(result.resumable, resume);
+	assert.equal(queued.aborted, true);
+	assert.deepEqual(queued.resumable, resume);
+
+	// The runner returns no session when it fails before prompting.
+	const early = await run(async () => sdkResult("", { exitCode: 1, stopReason: "error", errorMessage: "bad timeout" }));
+	assert.deepEqual(early.resumable, resume);
+
+	const pending = await run(async () =>
+		sdkResult("", { exitCode: 1, timedOut: true, stopReason: "timeout", settlement: Promise.resolve() }),
+	);
+	assert.equal(pending.resumable, undefined);
 });
 
 test("carries injected tool progress through SingleResult details without changing final content", async () => {

@@ -224,10 +224,6 @@ export function boundFinalHandoff(output: string): string {
 	return boundText(output, { maxBytes: FINAL_HANDOFF_MAX_BYTES, maxLines: FINAL_HANDOFF_MAX_LINES });
 }
 
-export function boundCombinedHandoffs(output: string): string {
-	return boundText(output, { maxBytes: COMBINED_HANDOFF_MAX_BYTES, maxLines: COMBINED_HANDOFF_MAX_LINES });
-}
-
 /** Return the largest UTF-8 prefix that fits without splitting a code point. */
 export function truncateUtf8AtByteLimit(value: string, maxBytes: number): { text: string; byteLength: number } {
 	if (!Number.isInteger(maxBytes) || maxBytes < 0) {

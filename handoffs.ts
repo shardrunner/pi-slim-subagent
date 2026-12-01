@@ -55,10 +55,14 @@ function sharedCap(sizes: readonly number[], budget: number): number {
 /** Reserve every agent's status, then shrink only the results that exceed the shared output budget. */
 export function formatParallelHandoff(results: readonly SingleResult[], spill: SpillHandoff = spillHandoff): string {
 	if (results.length === 0) throw new Error("Parallel handoff requires at least one result");
-	const labels = results.map(
-		(r, i) =>
-			`${i + 1}. ${boundText(r.agent, { maxBytes: 256, maxLines: 1 })}${r.resumeId === undefined ? "" : ` [id: ${r.resumeId}]`}: ${isFailedResult(r) ? "failed" : "completed"}${isFailedResult(r) ? ` (${boundText(formatResultStatus(r) ?? "failed", { maxBytes: 128, maxLines: 1 })})` : ""}`,
-	);
+	const labels = results.map((r, i) => {
+		const agent = boundText(r.agent, { maxBytes: 256, maxLines: 1 });
+		const id = r.resumeId === undefined ? "" : ` [id: ${r.resumeId}]`;
+		const status = isFailedResult(r)
+			? `failed (${boundText(formatResultStatus(r) ?? "failed", { maxBytes: 128, maxLines: 1 })})`
+			: "completed";
+		return `${i + 1}. ${agent}${id}: ${status}`;
+	});
 	const summary = `Parallel: ${results.filter((r) => !isFailedResult(r)).length}/${results.length} succeeded\n${labels.join("\n")}\n\n`;
 	// Each output section adds a short index header and separators; all agent identities are above.
 	const overhead = results.map((_, i) => `### Result ${i + 1}\n\n\n\n`).join("");

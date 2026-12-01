@@ -121,10 +121,6 @@ export interface SubagentDetails {
 	elapsedMs?: number;
 }
 
-function boundModelVisibleContent(output: string): string {
-	return boundFinalHandoff(output);
-}
-
 function collectToolCallNames(result: SingleResult): string[] {
 	const names: string[] = [];
 	for (const message of result.messages) {
@@ -247,8 +243,13 @@ interface DispatchItem {
 	thinkingLevel?: ParallelItemInput["thinkingLevel"];
 }
 
-/** Append the id after bounding, so a truncated handoff can still be resumed. */
-function withSubagentId(text: string, result: SingleResult): string {
+/** The model-visible text of one finished dispatch. The id follows the bounded text, so truncation cannot drop it. */
+function finalHandoffText(result: SingleResult, warnings: readonly string[] = []): string {
+	const isError = isFailedResult(result);
+	const output = getHandoffText(result, isError) + (isError && warnings.length ? `\n${warnings.join("\n")}` : "");
+	const text = boundFinalHandoffWithSpill(
+		isError ? `Agent ${formatResultStatus(result) || "failed"}: ${output}` : output,
+	);
 	return result.resumeId === undefined ? text : `${text}\n\n[Subagent id: ${result.resumeId}]`;
 }
 
@@ -392,7 +393,7 @@ export default function (pi: ExtensionAPI, sdkServices = createLazySdkRunnerServ
 								content: [
 									{
 										type: "text",
-										text: boundModelVisibleContent(getCurrentOutput(currentResult) || "(running...)"),
+										text: boundFinalHandoff(getCurrentOutput(currentResult) || "(running...)"),
 									},
 								],
 								details: makeDetails([currentResult], performance.now() - startedAt),
@@ -401,20 +402,8 @@ export default function (pi: ExtensionAPI, sdkServices = createLazySdkRunnerServ
 			);
 			settleResumes([result], [params]);
 			const elapsedMs = performance.now() - startedAt;
-			const output =
-				getHandoffText(result) + (isFailedResult(result) && warnings.length ? `\n${warnings.join("\n")}` : "");
 			return {
-				content: [
-					{
-						type: "text",
-						text: withSubagentId(
-							boundFinalHandoffWithSpill(
-								isFailedResult(result) ? `Agent ${formatResultStatus(result) || "failed"}: ${output}` : output,
-							),
-							result,
-						),
-					},
-				],
+				content: [{ type: "text", text: finalHandoffText(result, warnings) }],
 				isError: isFailedResult(result),
 				details: makeDetails([result], elapsedMs),
 				usage: aggregateNestedUsage([result.usage]),
@@ -588,19 +577,8 @@ export default function (pi: ExtensionAPI, sdkServices = createLazySdkRunnerServ
 
 			const finalizeSingleResult = (result: SingleResult, elapsedMs: number): AgentToolResult<SubagentDetails> => {
 				const isError = isFailedResult(result);
-				const output = getHandoffText(result, isError);
 				return {
-					content: [
-						{
-							type: "text",
-							text: withSubagentId(
-								boundFinalHandoffWithSpill(
-									isError ? `Agent ${formatResultStatus(result) || "failed"}: ${output}` : output,
-								),
-								result,
-							),
-						},
-					],
+					content: [{ type: "text", text: finalHandoffText(result) }],
 					isError,
 					details: makeDetails("single")([result], elapsedMs),
 					usage: aggregateNestedUsage([result.usage]),
@@ -609,25 +587,23 @@ export default function (pi: ExtensionAPI, sdkServices = createLazySdkRunnerServ
 
 			if (params.tasks && params.tasks.length > 0) {
 				const startedAt = performance.now();
+				// Validate before checking out, so nothing can throw while sessions are out of the store.
+				const cwds = params.tasks.map((item) =>
+					item.resume === undefined ? validateRequestedCwd(item.cwd) : undefined,
+				);
 				const resumes = checkoutResumes(params.tasks);
-				let tasks: ParallelItemInput[];
-				try {
-					tasks = params.tasks.map((item, index) => {
-						const resume = resumes[index];
-						return resume === undefined
-							? {
-									agent: item.agent!,
-									task: item.task,
-									cwd: validateRequestedCwd(item.cwd),
-									thinkingLevel: item.thinkingLevel,
-									timeoutSeconds: item.timeoutSeconds,
-								}
-							: { agent: resume.agent.name, task: item.task, timeoutSeconds: item.timeoutSeconds, resume };
-					});
-				} catch (error: unknown) {
-					resumes.forEach((entry, index) => entry && sessions.put(entry, params.tasks![index].resume));
-					throw error;
-				}
+				const tasks: ParallelItemInput[] = params.tasks.map((item, index) => {
+					const resume = resumes[index];
+					return resume === undefined
+						? {
+								agent: item.agent!,
+								task: item.task,
+								cwd: cwds[index],
+								thinkingLevel: item.thinkingLevel,
+								timeoutSeconds: item.timeoutSeconds,
+							}
+						: { agent: resume.agent.name, task: item.task, timeoutSeconds: item.timeoutSeconds, resume };
+				});
 				const results = await runParallel({
 					tasks,
 					topLevelThinkingLevel: params.thinkingLevel,
@@ -671,14 +647,8 @@ export default function (pi: ExtensionAPI, sdkServices = createLazySdkRunnerServ
 			}
 
 			const single: DispatchItem = { ...params, task: params.task! };
+			const cwd = params.resume === undefined ? validateRequestedCwd(params.cwd) : undefined;
 			const [resume] = checkoutResumes([single]);
-			let cwd: string | undefined;
-			try {
-				cwd = resume === undefined ? validateRequestedCwd(params.cwd) : undefined;
-			} catch (error: unknown) {
-				if (resume) sessions.put(resume, params.resume);
-				throw error;
-			}
 			const startedAt = performance.now();
 			const result = await runSingleAgent(
 				{ defaultCwd, agents, sdkServices, runRegistry, signal, keepSessions: true },
@@ -696,7 +666,7 @@ export default function (pi: ExtensionAPI, sdkServices = createLazySdkRunnerServ
 								content: [
 									{
 										type: "text",
-										text: boundModelVisibleContent(getCurrentOutput(currentResult) || "(running...)"),
+										text: boundFinalHandoff(getCurrentOutput(currentResult) || "(running...)"),
 									},
 								],
 								details: makeDetails("single")([currentResult], performance.now() - startedAt),
