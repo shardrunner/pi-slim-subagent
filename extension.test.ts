@@ -296,6 +296,14 @@ test(
 			assert.match(JSON.stringify(defaulted.content), /default model result/);
 			assert.equal((defaulted.details as any).results[0].requestedModel, "offline/faux");
 			await assert.rejects(invoke("subagent", { tasks: [{ task: "x" }] }), /no current model/);
+			// A parent model from an extension-registered provider does not exist in a child.
+			const foreign = await tools.get("subagent")!.execute("call", { task: "x" }, undefined, undefined, {
+				...ctx,
+				model: { provider: "claude-code", id: "faux" },
+			} as never);
+			assert.equal(foreign.isError, true);
+			assert.match(JSON.stringify(foreign.content), /claude-code\/faux is not available to subagents.*pass model/);
+			assert.equal((foreign.details as any).results[0].resumeId, undefined);
 			await assert.rejects(
 				invoke("subagent", { resume: id, tasks: [{ model: "faux", task: "x" }] }),
 				/put resume on the task/,

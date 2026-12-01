@@ -11,7 +11,9 @@ export function modelReference(model: ChildModel): string {
 }
 
 export function formatModelList(models: readonly ChildModel[]): string {
-	return models.map(modelReference).join(", ") || "none";
+	// Without enabledModels the candidates are every available model, which can be hundreds.
+	const shown = models.slice(0, 10).map(modelReference).join(", ") || "none";
+	return models.length > 10 ? `${shown}, and ${models.length - 10} more` : shown;
 }
 
 /** Resolve a name such as "opus" to the one enabled model it identifies. */

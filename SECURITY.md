@@ -9,7 +9,7 @@ This is a personal automation tool with full user-level system access, not a sec
 - Child extension and skill discovery is disabled. **Parent permission gates, sandbox extensions, path protection, audit hooks, custom tools, and extension-defined providers are not inherited.** Do not delegate assuming those controls are active.
 - Every child has Pi's default built-in tools, including the shell and file edits. There is no per-child tool restriction: "read-only" in a task is an instruction to the model, not a capability limit.
 - Children run in the parent's cwd; if it holds protected project resources, Pi project trust is required. Trust checks are not filesystem access controls: context files and tool reads can still contain hostile instructions.
-- Handoff labels help distinguish reference data from instructions; they do not eliminate prompt injection. Loader opt-in and task wording are instructions to the parent model, not permissions enforced against it.
+- A handoff is the child's text as written: it can carry prompt injection from anything the child read. Loader opt-in and task wording are instructions to the parent model, not permissions enforced against it.
 
 ## Cancellation and concurrency
 

@@ -39,3 +39,11 @@ test("an exact provider/id wins over another provider's id of the same spelling"
 	assert.equal(resolveChildModel("anthropic/claude-opus-5-5", [routed, direct]), direct);
 	assert.equal(resolveChildModel("openrouter/anthropic/claude-opus-5-5", [routed, direct]), routed);
 });
+
+test("a long candidate list is cut short", () => {
+	const many = Array.from({ length: 30 }, (_, index) => ({ provider: "router", id: `model-${index}` }));
+	assert.throws(
+		() => resolveChildModel("missing", many),
+		(error: Error) => error.message.endsWith("router/model-9, and 20 more.") && !error.message.includes("model-10"),
+	);
+});

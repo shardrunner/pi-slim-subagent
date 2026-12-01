@@ -11,7 +11,7 @@ import {
 	disableSkills,
 	normalizeTimeoutSeconds,
 } from "./sdk-runner-core.ts";
-import type { ThinkingLevel } from "./models.ts";
+import { modelReference, type ThinkingLevel } from "./models.ts";
 import type {
 	AgentSession,
 	SdkRunnerServices as CoreSdkRunnerServices,
@@ -225,6 +225,11 @@ function throwIfSetupAborted(request: SdkTaskRequest): void {
 async function createSdkSession(request: SdkTaskRequest, services: SdkRunnerServices): Promise<AgentSession> {
 	const { createAgentSession, getAgentDir, SessionManager, SettingsManager } = await loadPiCodingAgent();
 	const agentDir = getAgentDir();
+	if (services.modelRuntime.getModel(request.model.provider, request.model.id) === undefined) {
+		throw new Error(
+			`Model ${modelReference(request.model)} is not available to subagents, which load no extensions; pass model to choose another`,
+		);
+	}
 	// Child sessions stay in memory: nothing about a dispatch is written to disk.
 	const sessionManager = SessionManager.inMemory(request.cwd);
 	const settingsManager = SettingsManager.create(request.cwd, agentDir);

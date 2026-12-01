@@ -160,7 +160,7 @@ export const ThinkingLevelParam = Type.Optional(
 const ModelParam = Type.Optional(
 	Type.String({
 		description:
-			'Model for a new subagent: a name that identifies one enabled model, such as "opus". Default: your own model.',
+			'Model for a new subagent: a name that identifies one enabled model, such as "opus". Default: the top-level model, then your own.',
 	}),
 );
 
