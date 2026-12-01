@@ -113,7 +113,39 @@ test("shows a running child's thread as it happens: thinking, tool commands and 
 	}
 	assert.equal(live.split("Found").length, 2, "one reply is drawn once");
 	view.dispose();
+	assert.equal(session.listeners.size, 1, "only the run's own listener is left");
+	run.finish();
 	assert.equal(session.listeners.size, 0);
+});
+
+test("opened while a tool runs, shows the output it has printed so far without waiting for more", () => {
+	const registry = new ActiveRunRegistry();
+	const { run, session } = startRun(registry, "count");
+	const call = { type: "toolCall", id: "call-1", name: "bash", arguments: { command: "count slowly" } };
+	const message = { role: "assistant", content: [call], stopReason: "toolUse" };
+	session.emit({ type: "message_end", message });
+	session.messages.push(message);
+	session.emit({ type: "tool_execution_start", toolCallId: "call-1", toolName: "bash", args: call.arguments });
+	session.emit({
+		type: "tool_execution_update",
+		toolCallId: "call-1",
+		toolName: "bash",
+		partialResult: { content: [{ type: "text", text: "1\n2\n3" }] },
+	});
+
+	const { view, screen } = open(registry, run.runId);
+	assert.match(screen(), /count slowly[\s\S]* 1 [\s\S]* 2 [\s\S]* 3 /);
+
+	session.emit({
+		type: "tool_execution_end",
+		toolCallId: "call-1",
+		toolName: "bash",
+		result: { content: [{ type: "text", text: "done counting" }] },
+	});
+	view.dispose();
+	const reopened = open(registry, run.runId);
+	assert.doesNotMatch(reopened.screen(), /done counting/, "a finished call's output comes from its result message");
+	reopened.view.dispose();
 });
 
 test("typed text steers the child, ctrl+x twice cancels only it, and escape returns to the main thread", () => {

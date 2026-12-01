@@ -44,6 +44,11 @@ export interface RunSnapshot extends RunRecord {
 	tail: string;
 	/** The live child session, once setup has produced it. */
 	session?: SessionLike;
+	/**
+	 * The latest partial result of each tool call still running, by tool call ID. The session's messages only hold
+	 * finished results, so a view opened mid-call needs these to show the output printed so far.
+	 */
+	partialResults: ReadonlyMap<string, unknown>;
 	/** Abort the child's current turn and prompt it with this message instead. Throws once the run is stopping. */
 	interrupt?: SdkRunControl["interrupt"];
 }
@@ -71,7 +76,9 @@ interface OwnedRun {
 	tail: string;
 	finished: boolean;
 	session?: SessionLike;
+	unsubscribe?: () => void;
 	control?: SdkRunControl;
+	partialResults: Map<string, unknown>;
 	abort: AbortController;
 }
 
@@ -151,6 +158,7 @@ export class ActiveRunRegistry {
 			},
 			tail: "",
 			finished: false,
+			partialResults: new Map(),
 			abort: new AbortController(),
 		};
 		this.owned.set(runId, owned);
@@ -159,8 +167,16 @@ export class ActiveRunRegistry {
 			runId,
 			signal: owned.abort.signal,
 			attachSession: (session, control) => {
+				if (owned.finished) return;
+				owned.unsubscribe?.();
+				owned.partialResults.clear();
 				owned.session = session;
 				owned.control = control;
+				owned.unsubscribe = session.subscribe((event) => {
+					if (typeof event.toolCallId !== "string" || event.parentToolCallId) return;
+					if (event.type === "tool_execution_update") owned.partialResults.set(event.toolCallId, event.partialResult);
+					else if (event.type === "tool_execution_end") owned.partialResults.delete(event.toolCallId);
+				});
 			},
 			observeEvent: (update) => {
 				if (owned.finished) return;
@@ -228,6 +244,7 @@ export class ActiveRunRegistry {
 			...owned.snapshot,
 			status: "active",
 			tail: owned.tail,
+			partialResults: owned.partialResults,
 			...(owned.session === undefined ? {} : { session: owned.session }),
 			...(owned.control === undefined ? {} : { interrupt: owned.control.interrupt }),
 		};
@@ -236,6 +253,9 @@ export class ActiveRunRegistry {
 	private finishOwned(owned: OwnedRun): void {
 		if (owned.finished) return;
 		owned.finished = true;
+		owned.unsubscribe?.();
+		owned.unsubscribe = undefined;
+		owned.partialResults.clear();
 		owned.session = undefined;
 		owned.control = undefined;
 		this.owned.delete(owned.snapshot.runId);

@@ -208,6 +208,8 @@ export class ThreadView implements Component, Focusable {
 		this.#allTools = [];
 		this.#streaming = undefined;
 		for (const message of session.messages) this.#addMessage(message);
+		// The messages hold only finished results; output a running call printed before the view opened is kept by the run.
+		for (const [id, partial] of this.#run?.partialResults ?? []) this.#showPartial(id, partial);
 		this.#unsubscribe = session.subscribe((event) => {
 			this.#handleEvent(event);
 			this.#options.tui.requestRender();
@@ -260,6 +262,16 @@ export class ThreadView implements Component, Focusable {
 		this.#tools.delete(id);
 	}
 
+	#showPartial(id: string, partialResult: unknown): void {
+		const partial = (partialResult ?? {}) as { content?: unknown; details?: unknown };
+		this.#tools
+			.get(id)
+			?.updateResult(
+				{ content: Array.isArray(partial.content) ? partial.content : [], details: partial.details, isError: false },
+				true,
+			);
+	}
+
 	/** The same event handling as pi's main thread, reduced to what a child session emits. */
 	#handleEvent(event: AgentSessionEvent): void {
 		const message = event.message as AgentMessage | undefined;
@@ -302,18 +314,9 @@ export class ThreadView implements Component, Focusable {
 				tool.markExecutionStarted();
 				return;
 			}
-			case "tool_execution_update": {
-				const partial = (event.partialResult ?? {}) as { content?: unknown; details?: unknown };
-				this.#tools.get(String(event.toolCallId))?.updateResult(
-					{
-						content: Array.isArray(partial.content) ? partial.content : [],
-						details: partial.details,
-						isError: false,
-					},
-					true,
-				);
+			case "tool_execution_update":
+				this.#showPartial(String(event.toolCallId), event.partialResult);
 				return;
-			}
 			case "tool_execution_end":
 				this.#finishTool(
 					String(event.toolCallId),
