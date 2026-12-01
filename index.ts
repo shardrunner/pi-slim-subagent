@@ -6,7 +6,7 @@
  * passing that id as `resume` prompts the same session again while it is still held in memory.
  */
 
-import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
+import { CONFIG_DIR_NAME, type ExtensionAPI, type ExtensionContext } from "@earendil-works/pi-coding-agent";
 import { Text } from "@earendil-works/pi-tui";
 import { renderDispatchResult } from "./renderers.ts";
 import { boundWithSpill, formatParallelHandoff, getHandoffText } from "./handoffs.ts";
@@ -397,7 +397,7 @@ export default function (pi: ExtensionAPI, sdkServices = createLazySdkRunnerServ
 		parameters: SubagentParams,
 
 		async execute(_toolCallId, params, signal, onUpdate, ctx) {
-			const cwd = validateChildCwd(ctx.cwd);
+			const cwd = validateChildCwd(ctx.cwd, ctx.isProjectTrusted(), CONFIG_DIR_NAME);
 
 			const hasTasks = (params.tasks?.length ?? 0) > 0;
 			const hasSingle = Boolean(params.task);
