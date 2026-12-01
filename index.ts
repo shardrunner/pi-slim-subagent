@@ -179,7 +179,12 @@ export const TaskItem = Type.Object({
 });
 
 export const SubagentParams = Type.Object({
-	model: ModelParam,
+	model: Type.Optional(
+		Type.String({
+			description:
+				'Model for a new subagent, or the default for new parallel items: a name that identifies one enabled model, such as "opus". Default: your own model.',
+		}),
+	),
 	task: Type.Optional(Type.String({ description: "Task to delegate (for single mode)" })),
 	resume: ResumeParam,
 	tasks: Type.Optional(
@@ -224,6 +229,7 @@ export default function (pi: ExtensionAPI, sdkServices = createLazySdkRunnerServ
 		items: readonly DispatchItem[],
 		models: readonly ChildModel[],
 		currentModel: ChildModel | undefined,
+		defaultModelName?: string,
 	): PreparedItem[] => {
 		const fresh = items.map((item) => {
 			if (item.resume !== undefined) {
@@ -234,7 +240,8 @@ export default function (pi: ExtensionAPI, sdkServices = createLazySdkRunnerServ
 				}
 				return undefined;
 			}
-			const model = item.model ? resolveChildModel(item.model, models) : currentModel;
+			const name = item.model ?? defaultModelName;
+			const model = name === undefined ? currentModel : resolveChildModel(name, models);
 			if (model === undefined) throw new Error("The parent has no current model; provide model");
 			return { model };
 		});
@@ -401,7 +408,7 @@ export default function (pi: ExtensionAPI, sdkServices = createLazySdkRunnerServ
 			};
 
 			if (params.tasks && params.tasks.length > 0) {
-				const tasks = prepare(params.tasks, enabledModels(ctx), ctx.model);
+				const tasks = prepare(params.tasks, enabledModels(ctx), ctx.model, params.model);
 				// Every child event redraws the whole batch, so sanitize each finished row only once.
 				const finishedRows = new WeakMap<SingleResult, SubagentResultDetails>();
 				const progressRow = (result: SingleResult): SubagentResultDetails => {
@@ -477,7 +484,7 @@ export default function (pi: ExtensionAPI, sdkServices = createLazySdkRunnerServ
 				for (const t of args.tasks.slice(0, 3)) {
 					const task = t.task ?? "";
 					const preview = task.length > 40 ? `${task.slice(0, 40)}...` : task;
-					text += `\n  ${theme.fg("accent", target(t))}${theme.fg("dim", ` ${preview}`)}`;
+					text += `\n  ${theme.fg("accent", target({ ...t, model: t.model ?? args.model }))}${theme.fg("dim", ` ${preview}`)}`;
 				}
 				if (args.tasks.length > 3) text += `\n  ${theme.fg("muted", `... +${args.tasks.length - 3} more`)}`;
 				return new Text(text, 0, 0);

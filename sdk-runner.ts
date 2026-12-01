@@ -237,7 +237,7 @@ async function createSdkSession(request: SdkTaskRequest, services: SdkRunnerServ
 	await loader.reload();
 	throwIfSetupAborted(request);
 
-	// No tool list: a child gets pi's default tools. An unset thinking level falls back to pi settings.
+	// No tool list: a child gets the default tools from pi settings. An unset thinking level falls back to them too.
 	const { session } = await createAgentSession({
 		cwd: request.cwd,
 		agentDir,
@@ -248,6 +248,10 @@ async function createSdkSession(request: SdkTaskRequest, services: SdkRunnerServ
 		sessionManager,
 		settingsManager,
 	} as unknown as Parameters<PiCodingAgentModule["createAgentSession"]>[0]);
+	// Configured tools that come from extensions, such as codemode, do not exist in a child.
+	if (settingsManager.getDefaultTools()?.length && session.getActiveToolNames().length === 0) {
+		session.setActiveToolsByName(["read", "bash", "edit", "write"]);
+	}
 	return session as AgentSession;
 }
 

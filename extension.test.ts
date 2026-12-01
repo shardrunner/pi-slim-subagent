@@ -132,6 +132,7 @@ test(
 			},
 		} as unknown as ExtensionAPI;
 		try {
+			writeFileSync(join(root, "settings.json"), JSON.stringify({ defaultTools: ["codemode"] }));
 			mkdirSync(join(root, "extensions"));
 			writeFileSync(join(root, "extensions", "forbidden.ts"), 'throw new Error("Child loaded extensions");');
 			const modelRuntime = await ModelRuntime.create({
@@ -202,6 +203,11 @@ test(
 			assert.equal(parentTranscripts.length, 1);
 			faux.setResponses([
 				(context) => {
+					// The parent's extension-only default tools do not exist in a child; it falls back to pi's built-ins.
+					assert.deepEqual(
+						getCurrentTools(context.messages).map((tool) => tool.name),
+						["read", "bash", "edit", "write"],
+					);
 					assert.match(JSON.stringify(context.messages), /You are running as a subagent\./);
 					return fauxAssistantMessage("fresh result");
 				},
@@ -344,6 +350,12 @@ test(
 				}),
 				/Unknown model "missing"/,
 			);
+			// A top-level model is the default for new parallel tasks, so a bad one is not silently ignored.
+			await assert.rejects(
+				invoke("subagent", { model: "missing", tasks: [{ task: "test" }] }),
+				/Unknown model "missing"/,
+			);
+			await assert.rejects(invoke("subagent", { model: "", task: "test" }), /Unknown model ""/);
 			assert.equal(faux.getPendingResponseCount(), 0);
 			// Without enabledModels, any available model can be named.
 			const unscoped = { ...ctx, scopedModels: [], modelRegistry: { getAvailable: () => [faux.getModel()] } };

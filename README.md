@@ -75,7 +75,7 @@ Tool shapes:
 
 ### Resuming a subagent
 
-Every result carries a subagent id: a single dispatch ends with `[Subagent id: 3fa9c1]`, and a parallel result lists one per task. Pass that id as `resume` in place of `model` to give the same subagent a follow-up task with its earlier context:
+Every result whose subagent started carries a subagent id: a single dispatch ends with `[Subagent id: 3fa9c1]`, and a parallel result lists one per task. Pass that id as `resume` in place of `model` to give the same subagent a follow-up task with its earlier context:
 
 ```json
 { "resume": "3fa9c1", "task": "Address these specific review findings ..." }
@@ -101,13 +101,14 @@ Every result carries a subagent id: a single dispatch ends with `[Subagent id: 3
 
 ## Choosing a model
 
-There are no agent definition files. A subagent is a plain Pi session on the model you name, with Pi's default tools, your context files, and one added line telling it that it runs as a subagent. Anything role-specific belongs in the task, or in a file the task points to.
+There are no agent definition files. A subagent is a plain Pi session on the model you name, with the built-in tools among your Pi `defaultTools` (Pi's four standard tools if none of them is built in), your context files, and one added line telling it that it runs as a subagent. Anything role-specific belongs in the task, or in a file the task points to.
 
-- `model` is optional. Omitted, the subagent runs on the parent's current model.
+- `model` is optional. Omitted, the subagent runs on the parent's current model. That fails if the model comes from a provider that an extension registers, because subagents load no extensions; name another model then.
+- In a parallel call, a top-level `model` is the default for the new tasks that name none.
 - A given `model` is matched against `enabledModels` in your Pi settings. A short name is enough when it identifies exactly one enabled model: with `anthropic/claude-opus-5-5` enabled, `opus` selects it. Keep one model per family enabled and the short names follow whatever version you configure.
 - An exact `provider/id` or model id always wins. A name that matches several enabled models, or none, is rejected with the candidates before anything runs.
 - Without `enabledModels`, any model available in Pi can be named, and `load_subagents` does not list them.
-- `thinkingLevel` is optional. Omitted, the child uses the model's level from `modelThinkingLevels` in Pi settings, then Pi's default.
+- `thinkingLevel` is optional. Omitted, the child uses the model's level from `modelThinkingLevels` in Pi settings, then Pi's default. A `:level` suffix in `enabledModels` is not used.
 - If a subagent answers on a different provider or model than the one dispatched, a warning is shown to you in the UI. It is not sent to the parent model.
 - `load_subagents` returns the enabled models, so the parent knows what it can name.
 

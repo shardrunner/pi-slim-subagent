@@ -18,8 +18,13 @@ export function formatModelList(models: readonly ChildModel[]): string {
 export function resolveChildModel(name: string, models: readonly ChildModel[]): ChildModel {
 	const wanted = name.trim().toLowerCase();
 	const references = models.map((model) => modelReference(model).toLowerCase());
-	const exact = models.filter((model, index) => references[index] === wanted || model.id.toLowerCase() === wanted);
-	const matches = exact.length > 0 ? exact : models.filter((_, index) => wanted && references[index].includes(wanted));
+	// Most specific first: provider/id, then a bare id, then any part of the reference.
+	const tiers = [
+		models.filter((_, index) => references[index] === wanted),
+		models.filter((model) => model.id.toLowerCase() === wanted),
+		models.filter((_, index) => wanted && references[index].includes(wanted)),
+	];
+	const matches = tiers.find((tier) => tier.length > 0) ?? [];
 	if (matches.length === 1) return matches[0];
 	if (matches.length === 0) throw new Error(`Unknown model "${name}". Enabled models: ${formatModelList(models)}.`);
 	throw new Error(

@@ -32,3 +32,10 @@ test("ambiguous and unknown names fail with the candidates", () => {
 	assert.throws(() => resolveChildModel("", enabled), /Unknown model ""/);
 	assert.throws(() => resolveChildModel("opus", []), /Enabled models: none\./);
 });
+
+test("an exact provider/id wins over another provider's id of the same spelling", () => {
+	const direct = { provider: "anthropic", id: "claude-opus-5-5" };
+	const routed = { provider: "openrouter", id: "anthropic/claude-opus-5-5" };
+	assert.equal(resolveChildModel("anthropic/claude-opus-5-5", [routed, direct]), direct);
+	assert.equal(resolveChildModel("openrouter/anthropic/claude-opus-5-5", [routed, direct]), routed);
+});
