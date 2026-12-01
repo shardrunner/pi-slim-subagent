@@ -46,9 +46,8 @@ const DETAILS_IDENTIFIER_MAX_BYTES = 256;
 
 function formatRunSummary(run: RunSnapshot, now: number): string {
 	const tool = run.currentTool ? ` tool:${run.currentTool}` : "";
-	const activityAge =
-		run.lastOutputAt === undefined ? "no activity" : `activity ${formatDuration(now - run.lastOutputAt)} ago`;
-	return `[${run.runId.slice(0, 8)}] ${run.model} reasoning:${run.thinkingLevel ?? "resolving"} ${run.status}/${run.phase} elapsed:${formatDuration(now - run.startedAt)} ${activityAge}${tool}`;
+	// The age of the last event is what the stall limit counts.
+	return `[${run.runId.slice(0, 8)}] ${run.model} reasoning:${run.thinkingLevel ?? "resolving"} ${run.status}/${run.phase} elapsed:${formatDuration(now - run.startedAt)} last event ${formatDuration(now - run.lastEventAt)} ago${tool}`;
 }
 
 function formatRunDetails(run: RunSnapshot, now: number): string[] {

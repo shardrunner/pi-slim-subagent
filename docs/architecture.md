@@ -13,7 +13,7 @@ Pi parent session
      FIFO admission control (4 shared slots)
             │
             ▼
-     active-run registry → /agents (no model call)
+     active-run registry → /agents thread view (watch, steer, cancel)
             │
             ▼
      lazy shared ModelRuntime (default)
@@ -51,19 +51,21 @@ The trade-off is weaker failure isolation. A blocked event loop or uncooperative
 | `sdk-runner.ts`             | SDK construction, shared services, prompting a resumed session                            |
 | `sdk-runner-core.ts`        | Event collection, cancellation, retention and text bounds                                 |
 | `resumable-sessions.ts`     | Live child sessions by id, one-hour expiry, disposal on shutdown                          |
-| `run-registry.ts`           | Instance-local in-memory run snapshots and bounded tails                                  |
+| `run-registry.ts`           | Instance-local in-memory run snapshots, bounded tails, per-run cancel signal              |
+| `thread-view.ts`            | Full-screen view of one running child session, with steering input                        |
 | `handoffs.ts`               | Handoff bounding, spill files, parallel output allocation                                 |
 | `renderers.ts`              | TUI presentation independent of execution                                                 |
 
 ## Cancellation contract
 
-1. Admit a task, then start its deadline before service/session setup.
-2. A timeout or parent abort wins once; subsequent cancellation sources cannot change its classification.
+1. Admit a task, then start its 55-minute deadline and its 20-minute stall countdown before service/session setup. Every child event restarts the countdown. Neither limit is a tool parameter.
+2. A timeout, a stall, a parent abort or a cancel of that one run wins once; subsequent cancellation sources cannot change its classification. The parent's abort signal and the run's own cancel signal are combined, so cancelling one run leaves the rest of its batch running.
 3. Setup cancellation returns promptly and observes late setup fulfillment/rejection.
 4. Running cancellation requests SDK abort and waits for a bounded grace period. The SDK prompt preflight callback checks the same cancellation state synchronously before agent execution, preventing delayed authentication or pre-prompt compaction from starting a new run after cancellation, even after the tool result has returned.
-5. If the prompt or the abort is unsettled, retain its promise as the run's settlement; the session is not handed to the store until it resolves.
-6. Return a stable failure; retain the run registration and scheduler slot until cleanup actually completes. Late errors go to an isolated diagnostic sink.
-7. Mark retained slots quarantined. If every slot is quarantined, reject existing waiters and new admissions instead of hanging batches behind unsettled work. A slot becomes available only after actual settlement.
+5. After a timeout or stall whose abort settled, prompt the same session once for a status report, bounded to 2 minutes and aborted if it overruns or the parent aborts. The report is recorded like any other reply, so it becomes the handoff of the failed result. A parent abort or an operator cancel asks for no report.
+6. If the prompt or the abort is unsettled, retain its promise as the run's settlement; the session is not handed to the store until it resolves.
+7. Return a stable failure; retain the run registration and scheduler slot until cleanup actually completes. Late errors go to an isolated diagnostic sink.
+8. Mark retained slots quarantined. If every slot is quarantined, reject existing waiters and new admissions instead of hanging batches behind unsettled work. A slot becomes available only after actual settlement.
 
 Prompt preflight must report `started`; an unexpected `handled` or `queued` disposition fails the leaf dispatch rather than reporting empty success. The collector still awaits `prompt()` for settled completion.
 
@@ -85,7 +87,8 @@ The collector never disposes a child session; it returns it to the caller. Once 
 - Lifecycle state is explicit, not inferred from a partially populated exit code.
 - Parallel handoffs reserve status for every agent before distributing output space. A verbose early result cannot erase a later failure.
 - Handoff bounds are lossless for completed messages. Text cut from a final handoff is written to a temp file named in the truncation marker; only a reply interrupted mid-stream, or a failed write, is cut without one. A parallel batch over its combined budget shrinks only its largest results; smaller ones stay whole.
-- Tool traces contain names/events only; payloads and private reasoning are not serialized into them.
+- Tool traces contain tool starts and ends with a one-line hint of the command or path; results and reasoning are not serialized into them.
+- The thread view reads the live child session, which the registry holds for the length of the run. It subscribes to the session's events and draws them with Pi's own message and tool components, and its input calls the session's `steer()`. It never prompts or aborts the session itself: the run stays owned by its dispatch.
 - Multipart assistant text shares one aggregate byte budget and marks omitted text. Streaming truncation uses explicit state, never a marker-string comparison.
 - Collector text/messages are bounded before being retained. This does not cap the SDK's own context or allocations made by a provider/tool before it emits an event.
 - Run snapshots and tails are instance-local and in memory; there are no registry files, heartbeat timers, or stale-owner detection. A replacement instance cannot inspect retired-instance runs. Absence of a record is not proof that work stopped.

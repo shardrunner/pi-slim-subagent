@@ -255,6 +255,10 @@ export async function runSingleAgent(
 			settlement = result.settlement;
 			if (settlement) release.quarantine();
 			const finished = adaptSdkResult(model, request.task, timeoutSeconds, result);
+			// The parent model should not mistake an operator's cancel for a timeout or a crash.
+			if (finished.aborted && activeRun?.signal?.aborted && !context.signal?.aborted) {
+				finished.errorMessage = "Cancelled by the user.";
+			}
 			// Nothing disposes a resumed session, so it is handed back even when the runner returned early.
 			const session = result.session ?? request.session;
 			if (session !== undefined) finished.resumable = { model, session };

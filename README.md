@@ -29,12 +29,16 @@ sandbox.
   that subagent with its context for up to an hour.
 - **Size-limited handoffs** so subagent output can't flood the main context. Text that
   is cut is saved in full to a file named in the output.
+- **Watch, steer and cancel a running subagent:** `/agents` opens its thread over the
+  main one, with its thinking, tool calls and live tool output.
+- **Stuck subagents report back:** a subagent that runs too long or goes quiet is
+  interrupted and asked for a status report, which the main agent gets as its result.
 - **Cooperative cancellation and recovery:** work that hasn't finished keeps its slot
   instead of quietly freeing it.
 
 ## Installation
 
-Requires **Pi 0.99.0+** (`@earendil-works` packages) and **Node.js 24+** on Linux or macOS. The optional
+Requires **Pi 1.7.0+** (`@earendil-works` packages) and **Node.js 24+** on Linux or macOS. The optional
 process and benchmark diagnostics need Linux.
 
 ```sh
@@ -57,7 +61,8 @@ Run two sonnet subagents in parallel: one inspect authentication, one inspect se
 | ------------------------- | --------------------------------------------------------------------------- |
 | `load_subagents` tool     | The only tool loaded at startup; turns on the `subagent` tool when needed   |
 | `subagent` tool           | Run one subagent or a parallel batch on a chosen model, or resume one by id |
-| `/agents [run-id-prefix]` | Show this instance's active runs without a model call (TUI/RPC)             |
+| `/agents [run-id-prefix]` | Open a running subagent's thread to watch, steer or cancel it               |
+| `/agents cancel <run-id>` | Cancel one running subagent; the rest of its batch keeps running            |
 
 Calling `load_subagents` also returns the enabled models, so the main agent knows what
 it can name. When a session is resumed, the `subagent` tool comes back only if the
@@ -65,6 +70,30 @@ branch history shows it was loaded before. If compaction dropped that record, th
 calls `load_subagents` again. Both tools can only be called directly by the model, not
 from codemode scripts or `ctx.executeTool()`. Loading on demand is **guidance for the
 model, not a permission**.
+
+### Watching and steering a running subagent
+
+`/agents` works while the main agent is waiting on its subagents. With one subagent
+running it opens that one; with several it lists them first. The thread covers the main
+one and shows what the subagent sees and does: its task, thinking, replies, tool calls
+with their arguments, and tool output as it arrives.
+
+| Key                 | Action                                                     |
+| ------------------- | ---------------------------------------------------------- |
+| Type, then `Enter`  | Send a steering message to this subagent                   |
+| `PgUp` / `PgDn`     | Scroll back; scrolling to the end follows new output again |
+| `Tab` / `Shift+Tab` | Switch to the next or previous running subagent            |
+| `Ctrl+O`            | Expand or collapse tool output                             |
+| `Ctrl+X`, twice     | Cancel this subagent only                                  |
+| `Esc`               | Return to the main thread; the subagent keeps running      |
+
+A steering message is delivered when the subagent's current tool calls finish, before
+its next model request. It does not interrupt a tool call that is already running; to
+stop one, cancel the subagent. The main agent is not told that you steered a subagent,
+and it sees a cancelled one as failed with "Cancelled by the user."
+
+Outside the TUI, `/agents` prints the run list, and `/agents <run-id>` prints a run's
+status and its recent output and tool calls.
 
 ### Parallel runs
 
@@ -77,7 +106,7 @@ model, not a permission**.
 }
 ```
 
-A top-level `model`, `thinkingLevel` or `timeoutSeconds` is the default for the tasks
+A top-level `model` or `thinkingLevel` is the default for the tasks
 that set none.
 
 ### Resuming a subagent
@@ -146,8 +175,9 @@ Anything role-specific belongs in the task, or in a file the task points to.
 | Limit                      | Value                                                                                                                               |
 | -------------------------- | ----------------------------------------------------------------------------------------------------------------------------------- |
 | Subagents running at once  | 4, shared by single and parallel runs in one Pi instance                                                                            |
-| Default task timeout       | 1500 s (25 min), including SDK setup                                                                                                |
-| Timeout override           | Up to 3300 s (55 min)                                                                                                               |
+| Task time limit            | 55 min, including SDK setup. Fixed; the model cannot change it                                                                      |
+| Stall limit                | 20 min without any event from the subagent (model output, tool start, tool output)                                                  |
+| Status report              | 2 min for an interrupted subagent to write it                                                                                       |
 | Single handoff             | 24 KiB; the rest is cut and the full text saved to a temp file named in the output                                                  |
 | Combined parallel handoff  | 50 KiB; only the largest results are cut (and saved in full). Each keeps at least 512 bytes, so roughly 90+ long results go over it |
 | Messages kept per subagent | Up to 32 messages / 64 KiB                                                                                                          |
@@ -158,6 +188,13 @@ Queued tasks can be cancelled, and time spent waiting in the queue doesn't count
 the timeout. These limits apply per Pi instance; they are not a machine-wide quota or a
 spending cap.
 
+A subagent that passes the time limit or the stall limit is interrupted and asked, in
+the same session, to stop and report what is done, what is not, and which files it
+changed. That report is returned as its result, marked `timed out` or `stalled`, with
+its subagent id, so the main agent can resume it or start a narrower task. The other
+subagents of a parallel batch are not affected. A command that legitimately prints
+nothing for 20 minutes counts as stalled.
+
 Cancellation is **cooperative**. On a timeout or when you abort, the extension asks the
 SDK to stop and waits briefly (up to two 2-second waits). If the work still hasn't
 finished, the tool reports a failure but keeps the slot and run tracking until the work
@@ -167,8 +204,6 @@ tree before retrying. Use process or container isolation if you need hard termin
 
 ### Security and persistence
 
-Read [SECURITY.md](SECURITY.md) before using subagents on sensitive repositories.
-
 - Subagents run with your OS permissions, environment, working tree and provider
   credentials.
 - Subagents load **no extensions and no skills**. Permission hooks, sandbox hooks,
@@ -176,8 +211,8 @@ Read [SECURITY.md](SECURITY.md) before using subagents on sensitive repositories
   context are still loaded.
 - Every subagent can run shell commands and edit files. "Read-only" in a task is an
   instruction to the model, not a restriction.
-- Tool traces record lifecycle information, not arguments, results or reasoning.
-  Assistant text and task previews can still contain secrets.
+- Tool traces in the main session record which tools ran and the command or path they
+  were called with. The `/agents` thread shows everything, from memory only.
 - Active runs and resumable sessions are only held in memory. Sessions include full
   tool payloads and model reasoning and are dropped an hour after their last use.
 - Handoffs that were cut are written to `<tmpdir>/pi-subagent-handoff-*/handoff.md`

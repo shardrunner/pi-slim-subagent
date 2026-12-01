@@ -2027,6 +2027,7 @@ test("cancelling one run stops only that child of a parallel batch", async () =>
 	const [cancelled, finished] = await running;
 
 	assert.equal(cancelled.state, "cancelled");
+	assert.equal(cancelled.errorMessage, "Cancelled by the user.");
 	assert.equal(finished.state, "succeeded");
 	assert.deepEqual(registry.list(), []);
 });
