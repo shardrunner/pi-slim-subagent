@@ -114,6 +114,9 @@ function sanitizeResultForDetails(result: SingleResult): SubagentResultDetails {
 		...(result.operatorIntervened ? { operatorIntervened: true as const } : {}),
 		timeoutSeconds: result.timeoutSeconds,
 		timing: { ...result.timing },
+		...(result.thinkingLevel === undefined ? {} : { thinkingLevel: result.thinkingLevel }),
+		...(result.startedAt === undefined ? {} : { startedAt: result.startedAt }),
+		...(result.lastTurnAt === undefined ? {} : { lastTurnAt: result.lastTurnAt }),
 		progress:
 			result.progress === undefined
 				? undefined

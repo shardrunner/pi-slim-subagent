@@ -2,7 +2,7 @@ import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
 import type { PromptOptions } from "@earendil-works/pi-coding-agent";
-import type { ChildModel, ThinkingLevel } from "./models.ts";
+import { isThinkingLevel, type ChildModel, type ThinkingLevel } from "./models.ts";
 
 /** Every task gets the same deadline; the model cannot change it. */
 export const DEFAULT_TIMEOUT_SECONDS = 3300;
@@ -594,6 +594,8 @@ export interface SdkTaskResult {
 	aborted: boolean;
 	/** Set when the operator steered or interrupted the child during this run. */
 	operatorIntervened?: true;
+	/** The child session's thinking level, once known. */
+	thinkingLevel?: ThinkingLevel;
 	timing: SdkTiming;
 }
 
@@ -689,6 +691,9 @@ export async function collectSdkTask(
 	const startedAt = options.startedAt ?? now();
 	const setupMs = options.setupMs ?? 0;
 	const result = createTaskResult(startedAt, setupMs, now);
+	// The session's live level: the requested one, or the settings default when none was requested or it was resumed.
+	const sessionThinkingLevel = (session as { thinkingLevel?: unknown }).thinkingLevel;
+	if (isThinkingLevel(sessionThinkingLevel)) result.thinkingLevel = sessionThinkingLevel;
 	const timerApi = options.timerApi ?? SYSTEM_TIMER_API;
 	const streamingUpdateDelayMs = options.streamingUpdateDelayMs ?? DEFAULT_STREAMING_UPDATE_DELAY_MS;
 	let closed = false;

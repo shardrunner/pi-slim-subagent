@@ -46,6 +46,12 @@ export interface SingleResult {
 	operatorIntervened?: true;
 	timeoutSeconds: number;
 	timing: SdkTiming;
+	/** The child's thinking level: the requested one until the session reports its live level. */
+	thinkingLevel?: ThinkingLevel;
+	/** Wall-clock (`Date.now()`) time the child started running, after any wait for a slot. */
+	startedAt?: number;
+	/** Wall-clock (`Date.now()`) time the child's latest turn ended. */
+	lastTurnAt?: number;
 	streamingText?: string;
 	/** Internal only; never serialize into tool details. */
 	fullOutput?: SdkTaskResult["fullOutput"];
@@ -189,6 +195,7 @@ function adaptSdkResult(model: ChildModel, task: string, timeoutSeconds: number,
 		...(result.operatorIntervened ? { operatorIntervened: true as const } : {}),
 		timeoutSeconds,
 		timing: result.timing,
+		...(result.thinkingLevel === undefined ? {} : { thinkingLevel: result.thinkingLevel }),
 		streamingText: result.streamingText,
 		fullOutput: result.fullOutput,
 		progress: result.progress,
@@ -212,13 +219,23 @@ export async function runSingleAgent(
 		timedOut: false,
 		aborted: false,
 		timing: emptyTiming(),
+		thinkingLevel: request.thinkingLevel,
 	});
+	// What the operator sees of a run's liveness; the runner reports neither.
+	const withClock = (adapted: SingleResult): SingleResult => {
+		if (adapted.usage.turns > currentResult.usage.turns) adapted.lastTurnAt = Date.now();
+		else if (currentResult.lastTurnAt !== undefined) adapted.lastTurnAt = currentResult.lastTurnAt;
+		if (currentResult.startedAt !== undefined) adapted.startedAt = currentResult.startedAt;
+		adapted.thinkingLevel ??= currentResult.thinkingLevel;
+		return adapted;
+	};
 
 	let release: RunSlot | undefined;
 	let settlement: Promise<void> | undefined;
 	try {
 		release = await (context.scheduler ?? sharedScheduler).acquire(context.signal);
 		if (context.signal?.aborted) throw new Error("Subagent was aborted while queued");
+		currentResult.startedAt = Date.now();
 		// A resumed session keeps the level it started with; the runner reports the live level once known.
 		const thinkingLevel = request.session === undefined ? request.thinkingLevel : undefined;
 		const activeRun = context.runRegistry?.start({
@@ -245,7 +262,7 @@ export async function runSingleAgent(
 				...(activeRun === undefined ? {} : { observer: activeRun }),
 			};
 			const onTaskUpdate = (update: SdkTaskUpdate) => {
-				currentResult = adaptSdkResult(model, request.task, timeoutSeconds, update);
+				currentResult = withClock(adaptSdkResult(model, request.task, timeoutSeconds, update));
 				currentResult.state = "running";
 				if (update.streamingText === undefined && update.text !== undefined) currentResult.streamingText = update.text;
 				onUpdate?.(currentResult);
@@ -259,7 +276,7 @@ export async function runSingleAgent(
 				: await runSdkTask(taskRequest, context.sdkServices, onTaskUpdate);
 			settlement = result.settlement;
 			if (settlement) release.quarantine();
-			const finished = adaptSdkResult(model, request.task, timeoutSeconds, result);
+			const finished = withClock(adaptSdkResult(model, request.task, timeoutSeconds, result));
 			// The parent model should not mistake an operator's cancel for a timeout or a crash.
 			if (finished.aborted && activeRun?.signal?.aborted && !context.signal?.aborted) {
 				finished.errorMessage = "Cancelled manually by the human operator.";
@@ -329,6 +346,7 @@ function placeholderResult(item: SingleAgentRunRequest, timeoutSeconds: number):
 		aborted: false,
 		timeoutSeconds,
 		timing: emptyTiming(),
+		...(item.thinkingLevel === undefined ? {} : { thinkingLevel: item.thinkingLevel }),
 	};
 }
 

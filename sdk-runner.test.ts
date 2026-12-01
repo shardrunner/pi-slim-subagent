@@ -1802,6 +1802,32 @@ test("carries injected tool progress through SingleResult details without changi
 	assert.equal((result.messages[0].content as Array<{ text: string }>)[0]?.text, "final answer");
 });
 
+test("keeps a run's start, latest turn end, and thinking level for the operator's display", async () => {
+	const updates: SingleResult[] = [];
+	const before = Date.now();
+	const result = await runSingleAgent(
+		{
+			cwd: "/parent",
+			sdkServices: {} as SdkRunnerServices,
+			runTask: async (_request, _services, onUpdate) => {
+				const first = sdkResult("", { usage: { ...sdkResult("").usage, turns: 0 } });
+				onUpdate?.(first);
+				// The session reports the level it actually runs at.
+				return sdkResult("done", { thinkingLevel: "medium" });
+			},
+		},
+		{ model: childModel("luna"), task: "run it", thinkingLevel: "high" },
+		(current) => updates.push(current),
+	);
+
+	assert.equal(updates[0].thinkingLevel, "high");
+	assert.ok(updates[0].startedAt !== undefined && updates[0].startedAt >= before);
+	assert.equal(updates[0].lastTurnAt, undefined);
+	assert.equal(result.thinkingLevel, "medium");
+	assert.equal(result.startedAt, updates[0].startedAt);
+	assert.ok(result.lastTurnAt !== undefined && result.lastTurnAt >= result.startedAt!);
+});
+
 test("disables all child skills while retaining discovery diagnostics", () => {
 	const diagnostics = [{ path: "/root/skills", message: "warning" }];
 	const filtered = disableSkills({

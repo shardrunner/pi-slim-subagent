@@ -690,6 +690,19 @@ test("renderers show active state and render completed output only once", () => 
 	const parallel = { ...partial, details: { ...partial.details, mode: "parallel" as const } };
 	const lines = renderDispatchResult(parallel, { expanded: false, isPartial: true }, theme).render(80).join("\n");
 	assert.match(lines, /0\/1 done, 1 running/);
+	const clocked = {
+		...parallel,
+		details: {
+			...parallel.details,
+			results: [
+				{ ...running, thinkingLevel: "high" as const, startedAt: Date.now() - 75_000, lastTurnAt: Date.now() - 4_000 },
+			],
+		},
+	};
+	assert.match(
+		renderDispatchResult(clocked, { expanded: false, isPartial: true }, theme).render(120).join("\n"),
+		/─── test ⏳ high · 1m 15s · last turn 4s ago/,
+	);
 	const final = {
 		...partial,
 		content: [{ type: "text" as const, text: "unique final output" }],

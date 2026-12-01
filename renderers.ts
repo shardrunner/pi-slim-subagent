@@ -3,7 +3,45 @@ import { getMarkdownTheme, keyHint, type Theme, type ThemeColor } from "@earendi
 import { Container, Markdown, Spacer, Text } from "@earendil-works/pi-tui";
 import { formatResultStatus, formatTimingFooter, isFailedResult, type SingleResult } from "./sdk-orchestration-core.ts";
 import type { SubagentDetails, SubagentResultDetails } from "./index.ts";
+import { formatDuration } from "./thread-view.ts";
 const COLLAPSED_ITEM_COUNT = 10;
+/** How often a row with a running child redraws, so its clocks keep moving between child events. */
+const CLOCK_TICK_MS = 1000;
+
+/** The part of pi's tool render context the renderer uses; pi does not export the type. */
+interface RenderContext {
+	state: Record<string, unknown>;
+	invalidate(): void;
+}
+
+function isActive(result: Pick<SingleResult, "state">): boolean {
+	return result.state === "queued" || result.state === "running";
+}
+
+/** Thinking level and, while it runs, its runtime and how long ago its latest turn ended. A finished row's footer has its total. */
+function formatRunClock(result: SubagentResultDetails, now: number): string {
+	const parts: string[] = [];
+	if (result.thinkingLevel) parts.push(result.thinkingLevel);
+	if (result.state === "running") {
+		if (result.startedAt !== undefined) parts.push(formatDuration(now - result.startedAt));
+		if (result.lastTurnAt !== undefined) parts.push(`last turn ${formatDuration(now - result.lastTurnAt)} ago`);
+	}
+	return parts.join(" · ");
+}
+
+/** Redraw the row every tick while a child runs; stop once none does. */
+function keepClockTicking(context: RenderContext | undefined, ticking: boolean): void {
+	const state = context?.state as { clock?: ReturnType<typeof setInterval> } | undefined;
+	if (!context || !state) return;
+	if (ticking && state.clock === undefined) {
+		const { invalidate } = context;
+		state.clock = setInterval(() => invalidate(), CLOCK_TICK_MS);
+		state.clock.unref?.();
+	} else if (!ticking && state.clock !== undefined) {
+		clearInterval(state.clock);
+		state.clock = undefined;
+	}
+}
 
 type DisplayItem = { type: "text"; text: string } | { type: "toolCall"; name: string; args: Record<string, never> };
 
@@ -83,8 +121,15 @@ export function renderDispatchResult(
 	result: AgentToolResult<unknown>,
 	{ expanded, isPartial }: { expanded: boolean; isPartial: boolean },
 	theme: Theme,
+	context?: RenderContext,
 ): Text | Container {
 	const details = result.details as SubagentDetails | undefined;
+	keepClockTicking(context, isPartial && (details?.results.some(isActive) ?? false));
+	const now = Date.now();
+	const clock = (r: SubagentResultDetails): string => {
+		const text = formatRunClock(r, now);
+		return text ? ` ${theme.fg("dim", text)}` : "";
+	};
 	if (!details || details.results.length === 0) {
 		const text = result.content[0];
 		return new Text(text?.type === "text" ? text.text : "(no output)", 0, 0);
@@ -136,7 +181,7 @@ export function renderDispatchResult(
 		const status = formatResultStatus(r);
 		if (expanded) {
 			const container = new Container();
-			let header = `${icon} ${theme.fg("toolTitle", theme.bold(r.requestedModel))}`;
+			let header = `${icon} ${theme.fg("toolTitle", theme.bold(r.requestedModel))}${clock(r)}`;
 			if (isError && status) header += ` ${theme.fg("error", `[${status}]`)}`;
 			container.addChild(new Text(header, 0, 0));
 			container.addChild(new Spacer(1));
@@ -163,7 +208,7 @@ export function renderDispatchResult(
 			return container;
 		}
 
-		let text = `${icon} ${theme.fg("toolTitle", theme.bold(r.requestedModel))}`;
+		let text = `${icon} ${theme.fg("toolTitle", theme.bold(r.requestedModel))}${clock(r)}`;
 		if (isError && status) text += ` ${theme.fg("error", `[${status}]`)}`;
 		if (displayItems.length === 0) text += `\n${theme.fg("muted", "(no output)")}`;
 		else {
@@ -229,7 +274,7 @@ export function renderDispatchResult(
 				container.addChild(new Spacer(1));
 				container.addChild(
 					new Text(
-						`${theme.fg("muted", "─── ") + theme.fg("accent", r.requestedModel)} ${rIcon}${
+						`${theme.fg("muted", "─── ") + theme.fg("accent", r.requestedModel)} ${rIcon}${clock(r)}${
 							rStatus ? ` ${theme.fg("error", `[${rStatus}]`)}` : ""
 						}`,
 						0,
@@ -272,7 +317,7 @@ export function renderDispatchResult(
 						: theme.fg("success", "✓");
 			const rStatus = formatResultStatus(r);
 			const displayItems = getDisplayItems(r);
-			text += `\n\n${theme.fg("muted", "─── ")}${theme.fg("accent", r.requestedModel)} ${rIcon}${
+			text += `\n\n${theme.fg("muted", "─── ")}${theme.fg("accent", r.requestedModel)} ${rIcon}${clock(r)}${
 				r.state !== "queued" && r.state !== "running" && rStatus ? ` ${theme.fg("error", `[${rStatus}]`)}` : ""
 			}`;
 			if (displayItems.length === 0)

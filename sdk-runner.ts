@@ -13,7 +13,7 @@ import {
 	normalizeStallSeconds,
 	normalizeTimeoutSeconds,
 } from "./sdk-runner-core.ts";
-import { modelReference, type ThinkingLevel } from "./models.ts";
+import { isThinkingLevel, modelReference } from "./models.ts";
 import type {
 	AgentSession,
 	SdkRunnerServices as CoreSdkRunnerServices,
@@ -87,18 +87,6 @@ export interface SdkRunnerOptions {
 	streamingUpdateDelayMs?: number;
 	cleanupGraceMs?: number;
 	onCleanupDiagnostic?: (message: string) => void;
-}
-
-function isThinkingLevel(value: unknown): value is ThinkingLevel {
-	return (
-		value === "off" ||
-		value === "minimal" ||
-		value === "low" ||
-		value === "medium" ||
-		value === "high" ||
-		value === "xhigh" ||
-		value === "max"
-	);
 }
 
 function errorText(error: unknown): string {
