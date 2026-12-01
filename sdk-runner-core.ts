@@ -214,8 +214,11 @@ export function aggregateNestedUsage(usages: readonly UsageStats[]): NestedModel
 	};
 }
 
+export const SUBAGENT_CONTEXT_SYSTEM_PROMPT =
+	"You are running as a subagent. Only your final message is returned to the agent that delegated this task, and nobody can answer questions while you work.";
+
 export function appendAgentSystemPrompt(base: readonly string[], agentSystemPrompt: string): string[] {
-	return [...base, ...(agentSystemPrompt.trim() ? [agentSystemPrompt] : [])];
+	return [...base, SUBAGENT_CONTEXT_SYSTEM_PROMPT, ...(agentSystemPrompt.trim() ? [agentSystemPrompt] : [])];
 }
 
 export function boundFinalHandoff(output: string): string {

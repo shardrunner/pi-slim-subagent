@@ -24,6 +24,7 @@ import {
 import {
 	aggregateNestedUsage,
 	appendAgentSystemPrompt,
+	SUBAGENT_CONTEXT_SYSTEM_PROMPT,
 	boundCombinedHandoffs,
 	boundFinalHandoff,
 	boundText,
@@ -278,13 +279,14 @@ test("finds a UTF-8-safe prefix for parallel output", () => {
 	assert.equal(truncated.text.includes("€"), false);
 });
 
-test("appends the selected agent prompt after the normal resource prompt", () => {
+test("appends the subagent note and the selected agent prompt after the normal resource prompt", () => {
 	assert.deepEqual(appendAgentSystemPrompt(["base", "context"], " selected agent "), [
 		"base",
 		"context",
+		SUBAGENT_CONTEXT_SYSTEM_PROMPT,
 		" selected agent ",
 	]);
-	assert.deepEqual(appendAgentSystemPrompt(["base"], "   "), ["base"]);
+	assert.deepEqual(appendAgentSystemPrompt(["base"], "   "), ["base", SUBAGENT_CONTEXT_SYSTEM_PROMPT]);
 });
 
 test("shares the empty usage initializer for new result boundaries", () => {
