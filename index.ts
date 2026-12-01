@@ -477,7 +477,7 @@ export default function (pi: ExtensionAPI, sdkServices = createLazySdkRunnerServ
 
 		renderCall(args, theme, _context) {
 			const target = (item: { model?: string; resume?: string }): string =>
-				item.model || (item.resume ? `resume ${item.resume}` : "current model");
+				item.resume ? `resume ${item.resume}` : item.model || "current model";
 			if (args.tasks && args.tasks.length > 0) {
 				let text =
 					theme.fg("toolTitle", theme.bold("subagent ")) + theme.fg("accent", `parallel (${args.tasks.length} tasks)`);
