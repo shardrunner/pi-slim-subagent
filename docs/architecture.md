@@ -73,8 +73,6 @@ A timeout is not proof that file writes stopped. Repeating a task while its prio
 
 ## Resume
 
-The `subagent` tool is always declared and uses `model-only` exposure: nested calls through `ctx.executeTool()` (including codemode scripts) are unavailable. Dispatch results mark failure with native `isError` while preserving bounded details and usage.
-
 The collector never disposes a child session; it returns it to the caller. Once the prompt and any requested abort have settled, the session goes into `ResumableSessions` under a short random id, which is appended to the handoff. Passing that id as `resume` checks the session out, prompts it again, and puts it back under the same id.
 
 - **Check-out is exclusive.** A session is out of the store while it runs, so a second resume of the same id fails. All resumed ids in a call are checked out before anything runs; if one is rejected, the others are put back.
@@ -84,6 +82,7 @@ The collector never disposes a child session; it returns it to the caller. Once 
 
 ## Boundaries and observability
 
+- The `subagent` tool is active by default and uses `model-only` exposure: nested calls through `ctx.executeTool()` (including codemode scripts) are unavailable. Dispatch results mark failure with native `isError` while preserving bounded details and usage.
 - Lifecycle state is explicit, not inferred from a partially populated exit code.
 - Parallel handoffs reserve status for every agent before distributing output space. A verbose early result cannot erase a later failure.
 - Handoff bounds are lossless for completed messages. Text cut from a final handoff is written to a temp file named in the truncation marker; only a reply interrupted mid-stream, or a failed write, is cut without one. A parallel batch over its combined budget shrinks only its largest results; smaller ones stay whole.

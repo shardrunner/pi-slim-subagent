@@ -193,7 +193,10 @@ test(
 			const invoke = async (name: string, args: Record<string, unknown>) =>
 				tools.get(name)!.execute("call", args, undefined, undefined, ctx);
 			const theme = { fg: (_color: string, text: string) => text, bold: (text: string) => text } as Theme;
-			assert.doesNotThrow(() => tools.get("subagent")!.renderCall!({}, theme, {} as never).render(80));
+			// Arguments arrive piece by piece while the call streams in.
+			for (const partial of [{}, { tasks: [{}] }, { tasks: [{ resume: "abc123" }, {}] }]) {
+				assert.doesNotThrow(() => tools.get("subagent")!.renderCall!(partial, theme, {} as never).render(80));
+			}
 			const schema = tools.get("subagent")!.parameters as { properties: Record<string, unknown> };
 			assert.deepEqual(Object.keys(schema.properties).sort(), ["tasks"]);
 
@@ -276,10 +279,28 @@ test(
 			assert.match(JSON.stringify(secondResumed.content), /second resume/);
 
 			// A rejected call leaves the sessions it named resumable.
+			const twoModels = {
+				...ctx,
+				scopedModels: [{ model: faux.getModel() }, { model: { provider: "offline", id: "other" } }],
+			};
 			await assert.rejects(
-				invoke("subagent", { tasks: [{ resume: id, model: "faux", task: "x" }] }),
-				/keeps its model/,
+				tools
+					.get("subagent")!
+					.execute(
+						"call",
+						{ tasks: [{ resume: id, model: "other", task: "x" }] },
+						undefined,
+						undefined,
+						twoModels as never,
+					),
+				new RegExp(
+					`Subagent "${id}" runs on offline/faux and keeps its model; omit model, or start a new subagent on offline/other`,
+				),
 			);
+			// Naming the model it already runs on is accepted.
+			faux.setResponses([fauxAssistantMessage("same model")]);
+			const sameModel = await invoke("subagent", { tasks: [{ resume: id, model: "faux", task: "x" }] });
+			assert.match(JSON.stringify(sameModel.content), /same model/);
 			await assert.rejects(
 				invoke("subagent", {
 					tasks: [
@@ -348,7 +369,7 @@ test(
 			assert.equal((foreign.details as any).results[0].resumeId, undefined);
 			await assert.rejects(
 				invoke("subagent", { tasks: [{ resume: id, thinkingLevel: "low", task: "x" }] }),
-				/keeps its model/,
+				/keeps its thinkingLevel/,
 			);
 			faux.setResponses([fauxAssistantMessage("walnut once more")]);
 			const afterRejections = await invoke("subagent", { tasks: [{ resume: id, task: "And again?" }] });
@@ -398,7 +419,7 @@ test(
 				/Agent stalled: no activity for 0\.05s: report: halfway through.*Subagent id: [a-f0-9]{6}/,
 			);
 
-			// Nothing about a child is written to disk, and a reload drops every session.
+			// A child writes nothing into the parent's session directory, and a reload drops every session.
 			assert.deepEqual(transcripts(), parentTranscripts);
 			await events.get("session_shutdown")!({}, ctx);
 			assert.equal(existsSync(transcriptDir), false);
@@ -409,6 +430,7 @@ test(
 			);
 
 			// An unknown model fails the whole call before any child starts.
+			const callsBefore = faux.state.callCount;
 			await assert.rejects(
 				invoke("subagent", { tasks: [{ model: "missing", task: "test" }] }),
 				/Unknown model "missing"\. Enabled models: offline\/faux\./,
@@ -423,7 +445,7 @@ test(
 				/Unknown model "missing"/,
 			);
 			await assert.rejects(invoke("subagent", { tasks: [{ model: "", task: "test" }] }), /Unknown model ""/);
-			assert.equal(faux.getPendingResponseCount(), 0);
+			assert.equal(faux.state.callCount, callsBefore);
 			// Without enabledModels, any available model can be named.
 			const unscoped = {
 				...ctx,

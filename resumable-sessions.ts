@@ -45,6 +45,11 @@ export class ResumableSessions {
 		return join(this.#transcriptDir, `${id}.jsonl`);
 	}
 
+	/** The model an idle session runs on; undefined for an id that is unknown or running. */
+	modelOf(id: string): ChildModel | undefined {
+		return this.#idle.get(id)?.entry.model;
+	}
+
 	/** Take a session out for a run. It stays unavailable until `put` back. */
 	checkout(id: string): ResumableSession {
 		if (this.#running.has(id)) throw new Error(`Subagent "${id}" is still running; wait for it before resuming`);

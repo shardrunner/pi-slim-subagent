@@ -14,7 +14,7 @@ import { Text } from "@earendil-works/pi-tui";
 import { renderDispatchResult } from "./renderers.ts";
 import { boundWithSpill, formatParallelHandoff, getHandoffText, interventionNote } from "./handoffs.ts";
 import { Type } from "typebox";
-import { resolveChildModel, type ChildModel, type ThinkingLevel } from "./models.ts";
+import { modelReference, resolveChildModel, type ChildModel, type ThinkingLevel } from "./models.ts";
 import { createLazySdkRunnerServices } from "./sdk-runner.ts";
 import {
 	formatResultStatus,
@@ -204,15 +204,28 @@ export default function (pi: ExtensionAPI, sdkServices = createLazySdkRunnerServ
 	/** Validate every item, then check out the resumed sessions, so a bad call fails before anything runs. */
 	const prepare = (items: readonly DispatchItem[], ctx: ExtensionContext): PreparedItem[] => {
 		const models = enabledModels(ctx);
+		const scoped = ctx.scopedModels.length > 0;
 		const fresh = items.map((item) => {
 			if (item.resume !== undefined) {
-				if (item.model !== undefined || item.thinkingLevel !== undefined) {
-					throw new Error("A resumed subagent keeps its model and thinkingLevel; pass only resume and task");
+				if (item.thinkingLevel !== undefined) {
+					throw new Error("A resumed subagent keeps its thinkingLevel; pass only resume and task");
+				}
+				// Naming the model it already runs on is harmless. Another model must fail: dropping it
+				// would let the parent believe a different model did the work. An unknown id fails at checkout.
+				const held = item.model === undefined ? undefined : sessions.modelOf(item.resume);
+				if (held !== undefined) {
+					const others = models.filter((model) => modelReference(model) !== modelReference(held));
+					const named = resolveChildModel(item.model!, [held, ...others], scoped);
+					if (named !== held) {
+						throw new Error(
+							`Subagent "${item.resume}" runs on ${modelReference(held)} and keeps its model; omit model, or start a new subagent on ${modelReference(named)}`,
+						);
+					}
 				}
 				return undefined;
 			}
 			const model: ChildModel | undefined =
-				item.model === undefined ? ctx.model : resolveChildModel(item.model, models, ctx.scopedModels.length > 0);
+				item.model === undefined ? ctx.model : resolveChildModel(item.model, models, scoped);
 			if (model === undefined) throw new Error("The parent has no current model; provide model");
 			// The item's own level, then a :level suffix in enabledModels. Unset leaves it to pi settings.
 			const thinkingLevel =

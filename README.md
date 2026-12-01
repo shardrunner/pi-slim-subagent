@@ -140,8 +140,9 @@ context:
 }
 ```
 
-- A resumed subagent keeps its model and thinking level; passing `model` or
-  `thinkingLevel` with `resume` is rejected.
+- A resumed subagent keeps its model and thinking level. Passing `thinkingLevel` or a
+  different `model` with `resume` is rejected; naming the model it already runs on is
+  accepted.
 - Subagent sessions are live objects in the Pi process. An id stops working one hour after the
   subagent's last use, and after `/reload`, `/new`, `/resume`, `/fork` or a Pi restart.
 - A subagent that failed, timed out or was aborted can still be resumed, for example to
@@ -202,7 +203,7 @@ spending cap.
 
 A subagent that passes the time limit or the stall limit is interrupted and asked, in
 the same session, to stop and report what is done, what is not, and which files it
-changed. That report is returned as its result, marked `timed out` or `stalled`, with
+changed. That report, if it arrives within 2 minutes, is returned as its result, marked `timed out` or `stalled`, with
 its subagent id, so the main agent can resume it or start a narrower task. The other
 subagents of a parallel batch are not affected. A command that legitimately prints
 nothing for 20 minutes counts as stalled.
