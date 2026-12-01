@@ -249,8 +249,11 @@ async function createSdkSession(request: SdkTaskRequest, services: SdkRunnerServ
 			`Model ${modelReference(request.model)} is not available to subagents; pass model to choose another`,
 		);
 	}
-	// Child sessions stay in memory: nothing about a dispatch is written to disk.
-	const sessionManager = SessionManager.inMemory(request.cwd);
+	// Without a transcript file the session stays in memory. The file appears with the child's first reply.
+	const sessionManager =
+		request.transcriptFile === undefined
+			? SessionManager.inMemory(request.cwd)
+			: SessionManager.open(request.transcriptFile, undefined, request.cwd);
 	const settingsManager = SettingsManager.create(request.cwd, agentDir);
 	const loader = await createChildResourceLoader({
 		cwd: request.cwd,

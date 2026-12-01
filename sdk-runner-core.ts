@@ -381,6 +381,8 @@ export interface SdkTaskRequest {
 	reportSeconds?: number;
 	signal?: AbortSignal;
 	observer?: SdkTaskObserver;
+	/** Where a new child session writes its transcript. Unset keeps it in memory. */
+	transcriptFile?: string;
 	/** Internal only: an existing child session to prompt again instead of creating one. */
 	session?: SessionLike;
 }

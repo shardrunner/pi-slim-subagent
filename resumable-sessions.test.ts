@@ -1,5 +1,8 @@
 import assert from "node:assert/strict";
 import test from "node:test";
+import { existsSync, mkdtempSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { ResumableSessions, type ResumableSession } from "./resumable-sessions.ts";
 
 function entry(): ResumableSession & { disposed: number } {
@@ -61,6 +64,34 @@ test("an unused session expires and is disposed", async () => {
 	await new Promise((resolve) => setTimeout(resolve, 20));
 	await settle();
 	assert.equal(expiring.disposed, 1);
+	assert.throws(() => sessions.checkout(id), /Unknown subagent id/);
+});
+
+test("a transcript is named by its subagent id and is deleted with the session", async () => {
+	const transcriptDir = mkdtempSync(join(tmpdir(), "pi-subagent-test-"));
+	const sessions = new ResumableSessions({ ttlMs: 5, transcriptDir });
+	const expiringId = sessions.reserve();
+	const expiring = sessions.transcriptFile(expiringId)!;
+	assert.equal(expiring, join(transcriptDir, `${expiringId}.jsonl`));
+	writeFileSync(expiring, "{}\n");
+	sessions.put(entry(), expiringId);
+	const keptId = sessions.reserve();
+	writeFileSync(sessions.transcriptFile(keptId)!, "{}\n");
+	await new Promise((resolve) => setTimeout(resolve, 20));
+	assert.equal(existsSync(expiring), false);
+	assert.equal(existsSync(sessions.transcriptFile(keptId)!), true, "a running subagent keeps its transcript");
+
+	sessions.shutdown();
+	assert.equal(existsSync(transcriptDir), false);
+	assert.equal(sessions.transcriptFile(sessions.reserve()), undefined);
+	assert.equal(existsSync(transcriptDir), false);
+	assert.equal(new ResumableSessions().transcriptFile("abc123"), undefined);
+});
+
+test("a released id is unknown again", () => {
+	const sessions = new ResumableSessions();
+	const id = sessions.reserve();
+	sessions.release(id);
 	assert.throws(() => sessions.checkout(id), /Unknown subagent id/);
 });
 

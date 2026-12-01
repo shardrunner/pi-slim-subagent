@@ -6,6 +6,9 @@
  * passing that id as `resume` prompts the same session again while it is still held in memory.
  */
 
+import { randomBytes } from "node:crypto";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { CONFIG_DIR_NAME, type ExtensionAPI, type ExtensionContext } from "@earendil-works/pi-coding-agent";
 import { Text } from "@earendil-works/pi-tui";
 import { renderDispatchResult } from "./renderers.ts";
@@ -171,7 +174,7 @@ export interface SubagentLimits {
 }
 
 /** A validated dispatch: a new child with its resolved model, or a checked-out session to prompt again. */
-type PreparedItem = SingleAgentRunRequest & { resumeId?: string };
+type PreparedItem = SingleAgentRunRequest & { resumeId: string };
 
 /** The model-visible text of one finished dispatch. The id follows the bounded text, so truncation cannot drop it. */
 function finalHandoffText(result: SingleResult): string {
@@ -192,7 +195,9 @@ function enabledModels(ctx: ExtensionContext): readonly ChildModel[] {
 
 export default function (pi: ExtensionAPI, sdkServices = createLazySdkRunnerServices(), limits: SubagentLimits = {}) {
 	const runRegistry = new ActiveRunRegistry();
-	const sessions = new ResumableSessions();
+	// Children write their transcripts here, so the parent can search what a subagent did.
+	const transcriptDir = join(tmpdir(), `pi-subagent-transcripts-${randomBytes(8).toString("hex")}`);
+	const sessions = new ResumableSessions({ transcriptDir });
 
 	/** Validate every item, then check out the resumed sessions, so a bad call fails before anything runs. */
 	const prepare = (items: readonly DispatchItem[], ctx: ExtensionContext): PreparedItem[] => {
@@ -220,12 +225,16 @@ export default function (pi: ExtensionAPI, sdkServices = createLazySdkRunnerServ
 				const { task } = item;
 				const { timeoutSeconds } = limits;
 				const started = fresh[index];
-				if (started) prepared.push({ ...started, task, timeoutSeconds });
-				else prepared.push({ ...sessions.checkout(item.resume!), task, timeoutSeconds, resumeId: item.resume });
+				if (started) {
+					const resumeId = sessions.reserve();
+					const transcriptFile = sessions.transcriptFile(resumeId);
+					prepared.push({ ...started, task, timeoutSeconds, resumeId, transcriptFile });
+				} else prepared.push({ ...sessions.checkout(item.resume!), task, timeoutSeconds, resumeId: item.resume! });
 			});
 		} catch (error: unknown) {
 			for (const { model, session, resumeId } of prepared) {
 				if (session !== undefined) sessions.put({ model, session }, resumeId);
+				else sessions.release(resumeId);
 			}
 			throw error;
 		}
@@ -236,13 +245,16 @@ export default function (pi: ExtensionAPI, sdkServices = createLazySdkRunnerServ
 	const settleResumes = (results: readonly SingleResult[], items: readonly PreparedItem[]): void => {
 		results.forEach((result, index) => {
 			const entry = result.resumable;
-			if (entry === undefined) return;
+			const id = items[index].resumeId;
+			if (entry === undefined) {
+				sessions.release(id);
+				return;
+			}
 			if (result.settlement === undefined) {
-				result.resumeId = sessions.put(entry, items[index].resumeId);
+				result.resumeId = sessions.put(entry, id);
 				return;
 			}
 			// Still cleaning up after a timeout or abort: the id reads as running until the child settles.
-			const id = items[index].resumeId ?? sessions.reserve();
 			result.resumeId = id;
 			void result.settlement.then(() => sessions.put(entry, id));
 		});
@@ -365,6 +377,7 @@ export default function (pi: ExtensionAPI, sdkServices = createLazySdkRunnerServ
 			"Delegate tasks to subagents; several tasks run in parallel.",
 			"Give each a narrow task with clear instructions; do not run expensive operations such as builds in parallel.",
 			"Each result carries a subagent id; pass it as resume with a new task to continue that subagent with its context, within an hour of its last use.",
+			`For that hour its full transcript is at ${transcriptDir}/<subagent id>.jsonl; search it for details the result left out.`,
 			`A subagent is interrupted after ${DEFAULT_TIMEOUT_SECONDS / 60} minutes, or ${STALL_TIMEOUT_SECONDS / 60} without activity, and returns a status report.`,
 			"Omit optional parameters to use their defaults.",
 		].join(" "),

@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { mkdtempSync, mkdirSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdtempSync, mkdirSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fauxProvider, fauxAssistantMessage, getCurrentTools, InMemoryCredentialStore } from "@earendil-works/pi-ai";
@@ -227,6 +227,11 @@ test(
 			const freshId = (fresh.details as any).results[0].resumeId;
 			assert.match(freshId, /^[a-f0-9]{6}$/);
 			assert.ok(JSON.stringify(fresh.content).endsWith(`[Subagent id: ${freshId}]"}]`), JSON.stringify(fresh.content));
+			// The child's transcript is where the tool description says, named by the subagent id.
+			const transcriptDir = /full transcript is at (\S+)\/<subagent id>\.jsonl/.exec(
+				tools.get("subagent")!.description,
+			)![1];
+			assert.match(readFileSync(join(transcriptDir, `${freshId}.jsonl`), "utf8"), /fresh task[\s\S]*fresh result/);
 			const transcripts = () =>
 				readdirSync(root, { recursive: true, encoding: "utf8" }).filter((file) => file.endsWith(".jsonl"));
 			faux.setResponses([fauxAssistantMessage("remember the codeword walnut")]);
@@ -402,6 +407,7 @@ test(
 			// Nothing about a child is written to disk, and a reload drops every session.
 			assert.deepEqual(transcripts(), parentTranscripts);
 			await events.get("session_shutdown")!({}, ctx);
+			assert.equal(existsSync(transcriptDir), false);
 			register(pi, async () => ({ modelRuntime }));
 			await events.get("session_start")!({ reason: "reload" }, ctx);
 			await assert.rejects(

@@ -137,7 +137,7 @@ context:
 
 - A resumed subagent keeps its model and thinking level; passing `model` or
   `thinkingLevel` with `resume` is rejected.
-- Subagent sessions live only in memory. An id stops working one hour after the
+- Subagent sessions are live objects in the Pi process. An id stops working one hour after the
   subagent's last use, and after `/reload`, `/new`, `/resume`, `/fork` or a Pi restart.
 - A subagent that failed, timed out or was aborted can still be resumed, for example to
   ask what it had found. One that is still running, or still stopping after a timeout
@@ -218,8 +218,12 @@ tree before retrying. Use process or container isolation if you need hard termin
   instruction to the model, not a restriction.
 - Tool traces in the main session record which tools ran and the command or path they
   were called with. The `/agents` thread shows everything, from memory only.
-- Active runs and resumable sessions are only held in memory. Sessions include full
-  tool payloads and model reasoning and are dropped an hour after their last use.
+- Active runs and resumable sessions are held in memory, and sessions are dropped an
+  hour after their last use. Each subagent also writes its transcript, with full tool
+  payloads and model reasoning, to `<tmpdir>/pi-subagent-transcripts-*/<id>.jsonl`
+  (directory `0700`), so the main agent can search it. The file is deleted with the
+  session, and the directory when the Pi session ends; a Pi that is killed leaves it
+  behind.
 - Handoffs that were cut are written to `<tmpdir>/pi-subagent-handoff-*/handoff.md`
   (directory `0700`, file `0600`). They hold assistant text only and are never deleted
   automatically.

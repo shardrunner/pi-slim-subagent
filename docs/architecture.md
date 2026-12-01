@@ -21,7 +21,7 @@ Pi parent session
             │
             ▼
      SDK child session
-       ├─ new: in-memory session
+       ├─ new: session with a transcript file in a temp directory
        ├─ resume: the same live session, held for one hour
        └─ no child extensions or skills
             │
@@ -104,7 +104,7 @@ Live provider behavior remains an opt-in smoke check; SDK/provider cooperation a
 These were considered and left out on purpose. Revisit them only for a reproduced bug, a Pi lifecycle/API change, or a new requirement.
 
 - **No persistent run registry.** No disk snapshots, heartbeats, or stale-owner detection; `/agents` does not survive reload or restart.
-- **No durable resume.** Child sessions are never written to disk, so a subagent cannot be resumed after a reload, session switch or restart, and navigating the parent tree does not rewind it.
+- **No durable resume.** A child's transcript file is for the parent to search and is deleted with its session; nothing reloads it, so a subagent cannot be resumed after a reload, session switch or restart, and navigating the parent tree does not rewind it.
 - **No quarantine expiry.** Elapsed time does not prove that work stopped, so only actual settlement releases a slot.
 - **No agent definitions.** A child is a model name plus a task; there are no role prompts, tool allowlists or project-local agents, and no guided workflow command.
 - **No global configuration bag.** Each bound (handoff, retained messages, traces, tails) lives with the module that owns the data.

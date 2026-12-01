@@ -67,6 +67,8 @@ export interface SingleAgentRunRequest {
 	task: string;
 	thinkingLevel?: ThinkingLevel;
 	timeoutSeconds?: number;
+	/** Where a new child session writes its transcript. Unset keeps it in memory. */
+	transcriptFile?: string;
 	/** Internal only: a live child session to prompt again; `model` is the one it started with. */
 	session?: SessionLike;
 }
@@ -239,7 +241,7 @@ export async function runSingleAgent(
 					activeRun?.signal === undefined
 						? context.signal
 						: AbortSignal.any([activeRun.signal, ...(context.signal ? [context.signal] : [])]),
-				...(request.session === undefined ? {} : { session: request.session }),
+				...(request.session === undefined ? { transcriptFile: request.transcriptFile } : { session: request.session }),
 				...(activeRun === undefined ? {} : { observer: activeRun }),
 			};
 			const onTaskUpdate = (update: SdkTaskUpdate) => {
@@ -344,6 +346,7 @@ export async function runParallel(options: ParallelRunOptions): Promise<SingleRe
 				model: item.model,
 				task: item.task,
 				session: item.session,
+				transcriptFile: item.transcriptFile,
 				thinkingLevel: item.thinkingLevel,
 				timeoutSeconds: allResults[index].timeoutSeconds,
 			},
