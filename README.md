@@ -65,8 +65,7 @@ Run two sonnet subagents in parallel: one inspect authentication, one inspect se
 | `/agents cancel <run-id>`              | Cancel one running subagent; the rest of its batch keeps running            |
 | `/agents interrupt <run-id> <message>` | Abort a subagent's current turn and send it the message instead             |
 
-Calling `load_subagents` also returns the enabled models, so the main agent knows what
-it can name. When a session is resumed, the `subagent` tool comes back only if the
+When a session is resumed, the `subagent` tool comes back only if the
 branch history shows it was loaded before. If compaction dropped that record, the model
 calls `load_subagents` again. Both tools can only be called directly by the model, not
 from codemode scripts or `ctx.executeTool()`. Loading on demand is **guidance for the
