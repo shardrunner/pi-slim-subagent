@@ -384,6 +384,30 @@ test(
 			const afterRejections = await invoke("subagent_advanced", { resume: id, task: "And again?" });
 			assert.match(JSON.stringify(afterRejections.content), /walnut once more/);
 
+			// A child still stopping after a timeout keeps its id, which reads as running until it settles.
+			let finishSlowReply!: () => void;
+			faux.setResponses([
+				() => new Promise((resolve) => (finishSlowReply = () => resolve(fauxAssistantMessage("too late")))),
+			]);
+			const slow = await invoke("subagent_advanced", { agent: "test", task: "Take your time", timeoutSeconds: 0.05 });
+			assert.equal(slow.isError, true);
+			assert.equal((slow.details as any).results[0].timedOut, true);
+			const slowId = (slow.details as any).results[0].resumeId;
+			assert.match(slowId, /^[a-f0-9]{6}$/);
+			await assert.rejects(invoke("subagent_advanced", { resume: slowId, task: "Anything yet?" }), /still running/);
+			finishSlowReply();
+			faux.setResponses([fauxAssistantMessage("recovered")]);
+			let recovered;
+			for (let attempt = 0; recovered === undefined; attempt++) {
+				try {
+					recovered = await invoke("subagent_advanced", { resume: slowId, task: "What did you find?" });
+				} catch (error: unknown) {
+					if (attempt > 200 || !/still running/.test(String(error))) throw error;
+					await new Promise((resolve) => setTimeout(resolve, 10));
+				}
+			}
+			assert.match(JSON.stringify(recovered.content), /recovered/);
+
 			// Nothing about a child is written to disk, and a reload drops every session.
 			assert.deepEqual(transcripts(), parentTranscripts);
 			await events.get("session_shutdown")!({}, ctx);

@@ -193,7 +193,7 @@ export const TimeoutSeconds = Type.Optional(
 export const ThinkingLevelParam = Type.Optional(
 	StringEnum(["off", "minimal", "low", "medium", "high", "xhigh", "max"] as const, {
 		description:
-			"Reasoning level for this task, or the default for parallel items. Overrides the agent model suffix and global default.",
+			"Reasoning level for this task, or the default for new parallel items. Overrides the agent model suffix and global default.",
 	}),
 );
 
@@ -228,7 +228,9 @@ export const SubagentParams = Type.Object({
 	agent: Type.Optional(Type.String({ description: "Name of the agent to invoke (for single mode)" })),
 	task: Type.Optional(Type.String({ description: "Task to delegate (for single mode)" })),
 	resume: ResumeParam,
-	tasks: Type.Optional(Type.Array(TaskItem, { description: "Array of {agent, task} for parallel execution" })),
+	tasks: Type.Optional(
+		Type.Array(TaskItem, { description: "Array of {agent or resume, task} for parallel execution" }),
+	),
 	thinkingLevel: ThinkingLevelParam,
 	timeoutSeconds: TimeoutSeconds,
 	agentScope: Type.Optional(AgentScopeSchema),
@@ -247,9 +249,8 @@ interface DispatchItem {
 function finalHandoffText(result: SingleResult, warnings: readonly string[] = []): string {
 	const isError = isFailedResult(result);
 	const output = getHandoffText(result, isError) + (isError && warnings.length ? `\n${warnings.join("\n")}` : "");
-	const text = boundFinalHandoffWithSpill(
-		isError ? `Agent ${formatResultStatus(result) || "failed"}: ${output}` : output,
-	);
+	// Only the child's own text is bounded and spilled; the status and id around it are always shown.
+	const text = `${isError ? `Agent ${formatResultStatus(result) || "failed"}: ` : ""}${boundFinalHandoffWithSpill(output)}`;
 	return result.resumeId === undefined ? text : `${text}\n\n[Subagent id: ${result.resumeId}]`;
 }
 
@@ -573,7 +574,7 @@ export default function (pi: ExtensionAPI, sdkServices = createLazySdkRunnerServ
 
 			const makeDetails =
 				(mode: "single" | "parallel") =>
-				(results: SingleResult[], elapsedMs?: number): SubagentDetails => {
+				(results: SingleResult[], elapsedMs?: number, sanitize = sanitizeResultForDetails): SubagentDetails => {
 					return {
 						mode,
 						agentScope,
@@ -584,7 +585,7 @@ export default function (pi: ExtensionAPI, sdkServices = createLazySdkRunnerServ
 										maxBytes: DETAILS_TEXT_MAX_BYTES,
 										maxLines: 1,
 									}),
-						results: results.map(sanitizeResultForDetails),
+						results: results.map(sanitize),
 						...(elapsedMs === undefined ? {} : { elapsedMs }),
 					};
 				};
@@ -618,6 +619,14 @@ export default function (pi: ExtensionAPI, sdkServices = createLazySdkRunnerServ
 							}
 						: { agent: resume.agent.name, task: item.task, timeoutSeconds: item.timeoutSeconds, resume };
 				});
+				// Every child event redraws the whole batch, so sanitize each finished row only once.
+				const finishedRows = new WeakMap<SingleResult, SubagentResultDetails>();
+				const progressRow = (result: SingleResult): SubagentResultDetails => {
+					if (result.state === "queued" || result.state === "running") return sanitizeResultForDetails(result);
+					let row = finishedRows.get(result);
+					if (row === undefined) finishedRows.set(result, (row = sanitizeResultForDetails(result)));
+					return row;
+				};
 				const results = await runParallel({
 					tasks,
 					topLevelThinkingLevel: params.thinkingLevel,
@@ -639,7 +648,7 @@ export default function (pi: ExtensionAPI, sdkServices = createLazySdkRunnerServ
 											text: `Parallel: ${done}/${currentResults.length} done, ${running} running...`,
 										},
 									],
-									details: makeDetails("parallel")(currentResults, performance.now() - startedAt),
+									details: makeDetails("parallel")(currentResults, performance.now() - startedAt, progressRow),
 								});
 							}
 						: undefined,
