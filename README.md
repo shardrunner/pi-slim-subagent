@@ -94,8 +94,9 @@ interrupt (`Alt+Enter`) aborts the current turn, including a running tool call, 
 sends your message as the subagent's next prompt. The run continues under the same
 limits and still returns its result to the main agent.
 
-The main agent is not told that you steered or interrupted a subagent, and it sees a
-cancelled one as failed with "Cancelled by the user."
+The main agent is told that the human operator redirected a subagent you steered or
+interrupted, but not what you wrote, and it sees a cancelled one as failed with
+"Cancelled manually by the human operator."
 
 Outside the TUI, `/agents` prints the run list, and `/agents <run-id>` prints a run's
 status and its recent output and tool calls.

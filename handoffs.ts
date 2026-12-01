@@ -22,6 +22,11 @@ export function getHandoffText(result: SingleResult): string {
 	return (isFailedResult(result) ? result.errorMessage || output : output) || "(no output)";
 }
 
+/** Tells the parent why a result may differ from the task it delegated. Nothing when the operator left the child alone. */
+export function interventionNote(result: SingleResult): string | undefined {
+	return result.operatorIntervened ? "the human operator manually redirected it while it ran" : undefined;
+}
+
 /** Bound text for the parent; anything cut is spilled to a file named in the truncation marker. */
 export function boundWithSpill(text: string, maxBytes: number, spill: SpillHandoff = spillHandoff): string {
 	const bounds = { maxBytes };
@@ -57,7 +62,8 @@ export function formatParallelHandoff(results: readonly SingleResult[], spill: S
 		const status = isFailedResult(r)
 			? `failed (${boundText(formatResultStatus(r) ?? "failed", { maxBytes: 128, maxLines: 1 })})`
 			: "completed";
-		return `${i + 1}. ${model}${id}: ${status}`;
+		const note = interventionNote(r);
+		return `${i + 1}. ${model}${id}: ${status}${note === undefined ? "" : ` (${note})`}`;
 	});
 	const summary = `Parallel: ${results.filter((r) => !isFailedResult(r)).length}/${results.length} succeeded\n${labels.join("\n")}\n\n`;
 	// Each output section adds a short index header and separators; all model names are above.

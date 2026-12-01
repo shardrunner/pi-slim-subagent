@@ -365,6 +365,8 @@ export interface SdkRunControl {
 	 * Throws once the run is stopping.
 	 */
 	interrupt(text: string): void;
+	/** Queue `text` for the child's next model request, after its current tool calls. Throws once the run is stopping. */
+	steer(text: string): Promise<void>;
 }
 
 export interface SdkTaskRequest {
@@ -588,6 +590,8 @@ export interface SdkTaskResult {
 	/** Set when the run was interrupted for inactivity: the stall limit that passed. `timedOut` is then true too. */
 	stalledAfterSeconds?: number;
 	aborted: boolean;
+	/** Set when the operator steered or interrupted the child during this run. */
+	operatorIntervened?: true;
 	timing: SdkTiming;
 }
 
@@ -708,7 +712,15 @@ export async function collectSdkTask(
 		interrupt: (text) => {
 			if (closed || cancellation?.cause) throw new Error("This subagent is stopping; nothing was sent");
 			interruptText = interruptText === undefined ? text : `${interruptText}\n\n${text}`;
+			result.operatorIntervened = true;
 			wakeForInterrupt?.();
+		},
+		steer: async (text) => {
+			if (closed || cancellation?.cause) throw new Error("This subagent is stopping; nothing was sent");
+			const { steer } = session as SessionLike & { steer?: (text: string) => Promise<unknown> };
+			if (typeof steer !== "function") throw new Error("This subagent's session cannot be steered");
+			await steer.call(session, text);
+			result.operatorIntervened = true;
 		},
 	};
 	const cleanupGraceMs = options.cleanupGraceMs ?? DEFAULT_CLEANUP_GRACE_MS;

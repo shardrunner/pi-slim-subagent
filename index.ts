@@ -9,7 +9,7 @@
 import { CONFIG_DIR_NAME, type ExtensionAPI, type ExtensionContext } from "@earendil-works/pi-coding-agent";
 import { Text } from "@earendil-works/pi-tui";
 import { renderDispatchResult } from "./renderers.ts";
-import { boundWithSpill, formatParallelHandoff, getHandoffText } from "./handoffs.ts";
+import { boundWithSpill, formatParallelHandoff, getHandoffText, interventionNote } from "./handoffs.ts";
 import { Type } from "typebox";
 import { resolveChildModel, type ChildModel, type ThinkingLevel } from "./models.ts";
 import { createLazySdkRunnerServices } from "./sdk-runner.ts";
@@ -112,6 +112,7 @@ function sanitizeResultForDetails(result: SingleResult): SubagentResultDetails {
 		timedOut: result.timedOut,
 		...(result.stalledAfterSeconds === undefined ? {} : { stalledAfterSeconds: result.stalledAfterSeconds }),
 		aborted: result.aborted,
+		...(result.operatorIntervened ? { operatorIntervened: true as const } : {}),
 		timeoutSeconds: result.timeoutSeconds,
 		timing: { ...result.timing },
 		progress:
@@ -177,7 +178,9 @@ function finalHandoffText(result: SingleResult): string {
 	const isError = isFailedResult(result);
 	// Only the child's own text is bounded and spilled; the status and id around it are always shown.
 	const text = `${isError ? `Agent ${formatResultStatus(result) || "failed"}: ` : ""}${boundWithSpill(getHandoffText(result), FINAL_HANDOFF_MAX_BYTES)}`;
-	return result.resumeId === undefined ? text : `${text}\n\n[Subagent id: ${result.resumeId}]`;
+	const note = interventionNote(result);
+	const noted = note === undefined ? text : `${text}\n\n[Note: ${note}]`;
+	return result.resumeId === undefined ? noted : `${noted}\n\n[Subagent id: ${result.resumeId}]`;
 }
 
 /** The models a subagent may run on: pi's enabled models, or every available model when none are configured. */

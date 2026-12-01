@@ -51,6 +51,8 @@ export interface RunSnapshot extends RunRecord {
 	partialResults: ReadonlyMap<string, unknown>;
 	/** Abort the child's current turn and prompt it with this message instead. Throws once the run is stopping. */
 	interrupt?: SdkRunControl["interrupt"];
+	/** Queue this message for the child's next model request. Rejects once the run is stopping. */
+	steer?: SdkRunControl["steer"];
 }
 
 export interface ActiveRunHandle {
@@ -246,7 +248,7 @@ export class ActiveRunRegistry {
 			tail: owned.tail,
 			partialResults: owned.partialResults,
 			...(owned.session === undefined ? {} : { session: owned.session }),
-			...(owned.control === undefined ? {} : { interrupt: owned.control.interrupt }),
+			...(owned.control === undefined ? {} : { interrupt: owned.control.interrupt, steer: owned.control.steer }),
 		};
 	}
 

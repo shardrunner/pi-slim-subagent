@@ -378,12 +378,13 @@ export class ThreadView implements Component, Focusable {
 		const message = text.trim();
 		if (!message) return;
 		const session = this.#session;
-		if (!this.#run || !session) this.#notice = "Not sent: this subagent is not running.";
+		const steer = this.#run?.steer;
+		if (!steer || !session) this.#notice = "Not sent: this subagent is not running.";
 		else if (!session.isStreaming) this.#notice = "Not sent: the subagent is between turns. Try again in a moment.";
 		else {
 			this.#input.setValue("");
 			this.#notice = "Queued; delivered when the current tool calls finish.";
-			session.steer(message).catch((error: unknown) => {
+			steer(message).catch((error: unknown) => {
 				this.#notice = `Not sent: ${error instanceof Error ? error.message : String(error)}`;
 				this.#options.tui.requestRender();
 			});

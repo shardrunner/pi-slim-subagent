@@ -42,6 +42,8 @@ export interface SingleResult {
 	/** Set when the child was interrupted for inactivity: the stall limit that passed. */
 	stalledAfterSeconds?: number;
 	aborted: boolean;
+	/** Set when the operator steered or interrupted the child during this run. */
+	operatorIntervened?: true;
 	timeoutSeconds: number;
 	timing: SdkTiming;
 	streamingText?: string;
@@ -182,6 +184,7 @@ function adaptSdkResult(model: ChildModel, task: string, timeoutSeconds: number,
 		timedOut: result.timedOut,
 		...(result.stalledAfterSeconds === undefined ? {} : { stalledAfterSeconds: result.stalledAfterSeconds }),
 		aborted: result.aborted,
+		...(result.operatorIntervened ? { operatorIntervened: true as const } : {}),
 		timeoutSeconds,
 		timing: result.timing,
 		streamingText: result.streamingText,
@@ -257,7 +260,7 @@ export async function runSingleAgent(
 			const finished = adaptSdkResult(model, request.task, timeoutSeconds, result);
 			// The parent model should not mistake an operator's cancel for a timeout or a crash.
 			if (finished.aborted && activeRun?.signal?.aborted && !context.signal?.aborted) {
-				finished.errorMessage = "Cancelled by the user.";
+				finished.errorMessage = "Cancelled manually by the human operator.";
 			}
 			// Nothing disposes a resumed session, so it is handed back even when the runner returned early.
 			const session = result.session ?? request.session;

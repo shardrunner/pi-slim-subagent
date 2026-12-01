@@ -55,7 +55,10 @@ function startRun(registry: ActiveRunRegistry, task: string) {
 	session.messages.push({ role: "user", content: `Task: ${task}` });
 	const run = registry.start({ model: "test/luna", task, timeoutSeconds: 3300 });
 	const interrupts: string[] = [];
-	run.attachSession(session, { interrupt: (text) => void interrupts.push(text) });
+	run.attachSession(session, {
+		interrupt: (text) => void interrupts.push(text),
+		steer: (text) => session.steer(text),
+	});
 	return { run, session, interrupts };
 }
 

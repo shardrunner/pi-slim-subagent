@@ -979,7 +979,29 @@ test("an operator interrupt aborts the current turn, delivers the message and le
 	assert.equal(result.exitCode, 0);
 	assert.equal(result.aborted, false);
 	assert.deepEqual(result.messages.at(-1)?.content, [{ type: "text", text: "switched to the mock clock" }]);
+	assert.equal(result.operatorIntervened, true);
 	assert.throws(() => control.interrupt("too late"), /stopping/);
+});
+
+test("a steering message goes to the session and marks the result as intervened; an untouched run is not marked", async () => {
+	const steered: string[] = [];
+	const session = Object.assign(new FakeSession(), { steer: async (text: string) => void steered.push(text) });
+	let control!: SdkRunControl;
+	session.promptImpl = () => control.steer("use the mock clock");
+	const result = await collectSdkTask(
+		request({
+			observer: {
+				observeEvent: () => {},
+				appendOutput: () => {},
+				attachSession: (_session, attached) => (control = attached),
+			},
+		}),
+		session,
+	);
+
+	assert.deepEqual(steered, ["use the mock clock"]);
+	assert.equal(result.operatorIntervened, true);
+	assert.equal((await collectSdkTask(request(), new FakeSession())).operatorIntervened, undefined);
 });
 
 test("an interrupt that arrives as the turn ends by itself is still delivered", async () => {
@@ -2078,7 +2100,7 @@ test("cancelling one run stops only that child of a parallel batch", async () =>
 	const [cancelled, finished] = await running;
 
 	assert.equal(cancelled.state, "cancelled");
-	assert.equal(cancelled.errorMessage, "Cancelled by the user.");
+	assert.equal(cancelled.errorMessage, "Cancelled manually by the human operator.");
 	assert.equal(finished.state, "succeeded");
 	assert.deepEqual(registry.list(), []);
 });

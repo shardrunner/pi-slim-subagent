@@ -21,7 +21,7 @@ import {
 import { Type } from "typebox";
 import register from "./index.ts";
 import { renderDispatchResult } from "./renderers.ts";
-import { boundWithSpill, formatParallelHandoff } from "./handoffs.ts";
+import { boundWithSpill, formatParallelHandoff, interventionNote } from "./handoffs.ts";
 import { collectSdkTask, createEmptyUsage, COMBINED_HANDOFF_MAX_BYTES } from "./sdk-runner-core.ts";
 import type { SingleResult } from "./sdk-orchestration-core.ts";
 
@@ -39,6 +39,16 @@ function result(requestedModel: string, text: string, failed = false): SingleRes
 		timing: { totalMs: 0, setupMs: 0, timedOut: false },
 	};
 }
+
+test("a handoff says that the human operator intervened, and nothing more when they did not", () => {
+	const steered = { ...result("agent-0", "used the mock clock"), operatorIntervened: true as const };
+	const output = formatParallelHandoff([steered, result("agent-1", "plain")], () => "/spill");
+	assert.match(
+		output,
+		/1\. agent-0: completed \(the human operator manually redirected it while it ran\)\n2\. agent-1: completed\n/,
+	);
+	assert.equal(interventionNote(result("agent-1", "plain")), undefined);
+});
 
 test("parallel handoffs retain every agent status and stay within the combined budget", () => {
 	for (const count of [1, 8, 20]) {
