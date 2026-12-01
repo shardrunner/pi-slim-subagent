@@ -6,7 +6,7 @@ This is a personal automation tool with full user-level system access, not a sec
 
 - A separate model context is not a separate OS identity or filesystem.
 - Child sessions share the process, environment, provider credentials, and working tree. A shell-enabled agent can read or modify anything the Pi process can access and can start descendants.
-- Child extension and skill discovery is disabled. **Parent permission gates, sandbox extensions, path protection, audit hooks, custom tools, and extension-defined providers are not inherited.** Do not delegate assuming those controls are active.
+- Child extension and skill discovery is disabled. **Parent permission gates, sandbox extensions, path protection, audit hooks, and custom tools are not inherited.** A child whose model comes from a native provider that a parent extension registered reuses that registration, including the provider's authentication and streaming code. Do not delegate assuming any parent permission controls are active.
 - Every child has Pi's default built-in tools, including the shell and file edits. There is no per-child tool restriction: "read-only" in a task is an instruction to the model, not a capability limit.
 - Children run in the parent's cwd; if it holds protected project resources, Pi project trust is required. Trust checks are not filesystem access controls: context files and tool reads can still contain hostile instructions.
 - A handoff is the child's text as written: it can carry prompt injection from anything the child read. Loader opt-in and task wording are instructions to the parent model, not permissions enforced against it.

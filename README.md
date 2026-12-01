@@ -1,68 +1,72 @@
-# Pi Subagent
+# pi-slim-subagent
 
-An opinionated personal [Pi](https://github.com/earendil-works/pi) extension for delegating focused work without growing the parent conversation into a second workspace.
+> **Disclaimer:** This extension is vibe coded for personal use. Use at your own risk.
 
-**Fresh context by default. Any subagent can be resumed by id. Bounded handoffs. Visible execution state.**
+Hand focused tasks to subagents in fresh [Pi](https://pi.dev) contexts and get back a
+short result, instead of filling the main conversation with every intermediate step.
 
-This builds on Pi's subagent example, replacing subprocess-per-task execution with in-process SDK sessions and adding in-memory resume, shared admission control, and bounded output. It is not an official Pi component or a sandbox.
+**Fresh context by default. Any subagent can be resumed by id. Size-limited handoffs. Visible execution state.**
 
-## Quick start
+This builds on Pi's subagent example. Instead of starting a separate process per task,
+it runs SDK sessions inside the Pi process, and it adds in-memory resume, a shared
+concurrency limit and size-limited output. It is not an official Pi component and not a
+sandbox.
 
-Requires **Pi 0.99.0+** (`@earendil-works` packages), **Node 24+**, Linux/macOS. Development dependencies pin **0.99.0**; newer versions are intended targets, not a guarantee against upstream API changes. Optional process/benchmark diagnostics require Linux.
+## Why
 
-Install from GitHub:
+- Long exploration or implementation work fills the main conversation with intermediate tool output, which raises cost and pushes important context out.
+- The best model differs by task. A subagent can run on any model you have enabled, and a second model can cross-check the first one's work.
 
-```bash
+## Features
+
+- **Loaded on demand:** at startup the model only sees a small `load_subagents` tool.
+  The `subagent` tool and the list of models are loaded when they are first needed.
+- **No agent files:** a subagent is a model name plus a task. Without a model it runs on
+  the main session's current model.
+- **Single and parallel runs**, with at most 4 subagents running at once across the
+  whole Pi instance.
+- **Resume by id:** every result carries a subagent id, and a later task can continue
+  that subagent with its context for up to an hour.
+- **Size-limited handoffs** so subagent output can't flood the main context. Text that
+  is cut is saved in full to a file named in the output.
+- **Cooperative cancellation and recovery:** work that hasn't finished keeps its slot
+  instead of quietly freeing it.
+
+## Installation
+
+Requires **Pi 0.99.0+** (`@earendil-works` packages) and **Node.js 24+** on Linux or macOS. The optional
+process and benchmark diagnostics need Linux.
+
+```sh
 pi install git:github.com/shardrunner/pi-slim-subagent
 ```
 
-Or, for development, from a clone of this repository:
+Run `/reload` in open Pi sessions. Update with `pi update --extensions`.
+For local development, run `npm ci && npm run check && pi install .` from a clone, or
+try it once with `pi -e ./index.ts`. The package manifest only loads `index.ts`. Don't
+also put a copy in your extensions directory.
 
-```bash
-npm ci
-npm run check
-pi install .
-```
-
-The explicit package manifest loads only `index.ts`, not tests or the smoke harness. Pi supplies the core peer dependencies at runtime. Do not also install a second copy in your extensions directory.
-
-Subagents run on the models listed under `enabledModels` in your Pi settings. Restart Pi or run `/reload`, then ask:
+## Usage
 
 ```text
 Use an opus subagent to identify the authentication entry points. Do not change files.
-```
-
-To try without recording a package installation:
-
-```bash
-pi -e ./index.ts
-```
-
-Once hosted, the same package can be installed with `pi install git:github.com/<owner>/<repo>@<tag>`.
-
-## What it does
-
-| Entry point               | Purpose                                                                            |
-| ------------------------- | ---------------------------------------------------------------------------------- |
-| `load_subagents` tool     | Only tool loaded at startup; enables the `subagent` tool on demand                 |
-| `subagent` tool           | Single or parallel dispatch on a chosen model, and resume by id (loaded on demand) |
-| `/agents [run-id-prefix]` | Inspect this instance's active runs without a model call (TUI/RPC)                 |
-
-Only `load_subagents` is active at startup (plus a one-line prompt snippet so the model knows delegation exists). Calling it enables the `subagent` tool and returns the enabled models; the list is not embedded in an always-visible schema. Models are resolved again on every dispatch. In `print`/JSON mode, UI-only commands do not provide interactive inspection.
-
-On `session_start`, the `subagent` tool stays hidden unless the branch history shows a prior loader call (via persisted `details.added`), so resume restores a previously loaded loadout without leaking schemas into fresh sessions. If compaction drops the loader record, the model simply calls `load_subagents` again (one cheap call).
-
-Both tools use `model-only` exposure: the parent model calls them directly, including in codemode-only mode. They are not callable through codemode scripts or `ctx.executeTool()`, preserving the direct transcript records used for activation.
-
-Activation and “only when requested” instructions are **model guidance**, not an authorization boundary.
-
-### Parallel work
-
-```text
 Run two sonnet subagents in parallel: one inspect authentication, one inspect session storage.
 ```
 
-Tool shapes:
+| Entry point               | Purpose                                                                     |
+| ------------------------- | --------------------------------------------------------------------------- |
+| `load_subagents` tool     | The only tool loaded at startup; turns on the `subagent` tool when needed   |
+| `subagent` tool           | Run one subagent or a parallel batch on a chosen model, or resume one by id |
+| `/agents [run-id-prefix]` | Show this instance's active runs without a model call (TUI/RPC)             |
+
+Calling `load_subagents` also returns the enabled models, so the main agent knows what
+it can name. When a session is resumed, the `subagent` tool comes back only if the
+branch history shows it was loaded before. If compaction dropped that record, the model
+calls `load_subagents` again. Both tools can only be called directly by the model, not
+from codemode scripts or `ctx.executeTool()`. Loading on demand is **guidance for the
+model, not a permission**.
+
+### Parallel runs
 
 ```json
 {
@@ -73,9 +77,15 @@ Tool shapes:
 }
 ```
 
+A top-level `model`, `thinkingLevel` or `timeoutSeconds` is the default for the tasks
+that set none.
+
 ### Resuming a subagent
 
-Every result whose subagent started carries a subagent id: a single dispatch ends with `[Subagent id: 3fa9c1]`, and a parallel result lists one per task. Pass that id as `resume` in place of `model` to give the same subagent a follow-up task with its earlier context:
+Every result whose subagent started carries a subagent id: a single run ends with
+`[Subagent id: 3fa9c1]`, and a parallel result lists one per task. Pass that id as
+`resume` in place of `model` to give the same subagent a follow-up task with its earlier
+context:
 
 ```json
 { "resume": "3fa9c1", "task": "Address these specific review findings ..." }
@@ -90,90 +100,125 @@ Every result whose subagent started carries a subagent id: a single dispatch end
 }
 ```
 
-- A resumed subagent keeps its model and thinking level; passing `model` or `thinkingLevel` with `resume` is rejected.
-- Every subagent runs in the parent's working directory. To have one work elsewhere, such as a git worktree, name the path in the task.
-- Child sessions live only in memory. An id stops working one hour after the subagent's last use, and after `/reload`, `/new`, `/resume`, `/fork` or a Pi restart.
-- A subagent that failed, timed out or was aborted can still be resumed, for example to ask what it had found. One that is still running, or still stopping after a timeout or abort, reports "still running" until it settles.
-- In a parallel batch, a top-level `thinkingLevel` applies only to new subagents.
-- Navigating the parent's session tree does not rewind a subagent; it continues from its latest state.
+- A resumed subagent keeps its model and thinking level; passing `model` or
+  `thinkingLevel` with `resume` is rejected.
+- Subagent sessions live only in memory. An id stops working one hour after the
+  subagent's last use, and after `/reload`, `/new`, `/resume`, `/fork` or a Pi restart.
+- A subagent that failed, timed out or was aborted can still be resumed, for example to
+  ask what it had found. One that is still running, or still stopping after a timeout
+  or abort, reports "still running" until it has finished.
+- Navigating the main session's tree does not rewind a subagent; it continues from its
+  latest state.
 
-**Resuming a conversation is not filesystem rollback.** Failed or cancelled agents may already have changed files.
+**Resuming a conversation doesn't roll back files.** A failed or cancelled subagent may
+already have changed them.
 
-## Choosing a model
+## Configuration
 
-There are no agent definition files. A subagent is a plain Pi session on the model you name, with the built-in tools among your Pi `defaultTools` (Pi's four standard tools if none of them is built in), your context files, and one added line telling it that it runs as a subagent. Anything role-specific belongs in the task, or in a file the task points to.
+There are no agent definition files. A subagent is a plain Pi session on the model you
+name, with your context files and one added line telling it that it runs as a subagent.
+Anything role-specific belongs in the task, or in a file the task points to.
 
-- `model` is optional. Omitted, the subagent runs on the parent's current model. That fails if the model comes from a provider that an extension registers, because subagents load no extensions; name another model then.
-- In a parallel call, a top-level `model` is the default for the new tasks that name none.
-- A given `model` is matched against `enabledModels` in your Pi settings. A short name is enough when it identifies exactly one enabled model: with `anthropic/claude-opus-5-5` enabled, `opus` selects it. Keep one model per family enabled and the short names follow whatever version you configure.
-- An exact `provider/id` or model id always wins. A name that matches several enabled models, or none, is rejected with the candidates before anything runs.
-- Without `enabledModels`, any model available in Pi can be named, and `load_subagents` does not list them.
-- `thinkingLevel` is optional. Omitted, the child uses the model's `:level` suffix in `enabledModels`, then its level in `modelThinkingLevels`, then Pi's default.
-- `load_subagents` returns the enabled models, so the parent knows what it can name.
+- **`model` is optional.** Left out, the subagent runs on the main session's current
+  model.
+- **A given `model` is matched against `enabledModels`** in your Pi settings. A short
+  name is enough when it identifies exactly one enabled model: with
+  `anthropic/claude-opus-5-5` enabled, `opus` selects it. Keep one model per family
+  enabled and the short names follow whatever version you configure.
+- An exact `provider/id` wins, then an exact model id. A name that matches several
+  enabled models, or none, is rejected with the candidates before anything runs.
+- Without `enabledModels`, any model available in Pi can be named, and `load_subagents`
+  does not list them.
+- **`thinkingLevel` is optional.** Left out, the subagent uses the model's `:level`
+  suffix in `enabledModels`, then its level in `modelThinkingLevels`, then Pi's default.
+- **Extension providers:** a model from a native provider registered by an extension in
+  the main session (such as `claude-code`) works in a subagent. Only the provider
+  registration is reused, not the rest of that extension.
+- **Tools:** a subagent gets the built-in tools among your Pi `defaultTools`, or Pi's
+  four standard tools if none of them is built in. There is no per-subagent tool list.
+- **Working directory:** every subagent runs in the main session's directory. To have
+  one work elsewhere, such as a git worktree, name the path in the task.
 
-## Limits and cancellation
+## Behavior and limitations
 
-| Boundary                    | Policy                                                                                                                                                                          |
-| --------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Concurrent child sessions   | 4 shared across single dispatches and batches in a loaded extension module instance                                                                                             |
-| Default task timeout        | 1500 seconds (25 minutes), including SDK setup after admission                                                                                                                  |
-| Timeout override            | Finite positive seconds, at most 7200                                                                                                                                           |
-| Individual final handoff    | 24 KiB; the excess is truncated and the full text saved to a temp file named in the output                                                                                      |
-| Combined parallel handoff   | 50 KiB; only the largest results are shrunk (and saved in full) when a batch exceeds it. Each result keeps at least 512 bytes, so batches of roughly 90+ long results exceed it |
-| Retained collector messages | Up to 32 messages / 64 KiB; SDK context management is separate                                                                                                                  |
-| Run tail                    | 32 KiB / 200 lines in memory                                                                                                                                                    |
+### Limits and cancellation
 
-Queued work is cancellable; queue waiting is outside the per-task execution timeout. If all four slots are quarantined by unsettled work, queued and new tasks fail explicitly without starting. Slots remain reserved until actual cleanup; if some healthy capacity remains, queued work continues through it. These are instance-local limits, not a machine-wide compute quota or spending cap. Avoid concurrent builds and overlapping edits to the same files.
+| Limit                      | Value                                                                                                                               |
+| -------------------------- | ----------------------------------------------------------------------------------------------------------------------------------- |
+| Subagents running at once  | 4, shared by single and parallel runs in one Pi instance                                                                            |
+| Default task timeout       | 1500 s (25 min), including SDK setup                                                                                                |
+| Timeout override           | Up to 7200 s                                                                                                                        |
+| Single handoff             | 24 KiB; the rest is cut and the full text saved to a temp file named in the output                                                  |
+| Combined parallel handoff  | 50 KiB; only the largest results are cut (and saved in full). Each keeps at least 512 bytes, so roughly 90+ long results go over it |
+| Messages kept per subagent | Up to 32 messages / 64 KiB                                                                                                          |
+| Run tail                   | 32 KiB / 200 lines in memory                                                                                                        |
 
-Cancellation is **cooperative**. At timeout or parent abort, the extension requests SDK abort and allows a short cleanup grace period (up to two 2-second waits for prompt and cleanup). If work remains unsettled, the tool returns a failure while retaining its concurrency slot and run tracking until actual settlement. Late errors are diagnosed separately; already-returned results do not change.
+There is no limit on the number of tasks in a parallel run; the rest wait in the queue.
+Queued tasks can be cancelled, and time spent waiting in the queue doesn't count toward
+the timeout. These limits apply per Pi instance; they are not a machine-wide quota or a
+spending cap.
 
-This does not kill an uncooperative provider, shell descendant, or blocked event loop. Restart Pi if work never settles, inspect remaining OS processes, and verify the working tree before retrying. Reloading an extension is not a substitute for terminating old work. Use process/container isolation if hard termination is required.
+Cancellation is **cooperative**. On a timeout or when you abort, the extension asks the
+SDK to stop and waits briefly (up to two 2-second waits). If the work still hasn't
+finished, the tool reports a failure but keeps the slot and run tracking until the work
+actually ends. It can't kill an unresponsive provider, a shell child process or a
+blocked event loop. Restart Pi, check for leftover processes and look at the working
+tree before retrying. Use process or container isolation if you need hard termination.
 
-A truncated final handoff is saved in full to a temp file named in the output. Nothing else about a child session is written to disk.
+### Security and persistence
 
-## Security and persistence
+Read [SECURITY.md](SECURITY.md) before using subagents on sensitive repositories.
 
-Read [SECURITY.md](SECURITY.md) before using agents on sensitive repositories.
+- Subagents run with your OS permissions, environment, working tree and provider
+  credentials.
+- Subagents load **no extensions and no skills**. Permission hooks, sandbox hooks,
+  and custom tools from the main session don't carry over. Project instructions and
+  context are still loaded.
+- Every subagent can run shell commands and edit files. "Read-only" in a task is an
+  instruction to the model, not a restriction.
+- Tool traces record lifecycle information, not arguments, results or reasoning.
+  Assistant text and task previews can still contain secrets.
+- Active runs and resumable sessions are only held in memory. Sessions include full
+  tool payloads and model reasoning and are dropped an hour after their last use.
+- Handoffs that were cut are written to `<tmpdir>/pi-subagent-handoff-*/handoff.md`
+  (directory `0700`, file `0600`). They hold assistant text only and are never deleted
+  automatically.
 
-- Children share your OS permissions, environment, working tree, and configured provider credentials.
-- Children deliberately load **no extensions and no skills**. Parent permission hooks, sandbox hooks, custom tools, and extension-only providers are not inherited.
-- Project instructions/context are still loaded. Trusted project configuration can influence behavior.
-- Tool traces record lifecycle metadata, not arguments/results or private reasoning. Assistant text and task previews can still contain secrets.
-- Run snapshots/tails live only in the owning extension instance's memory; normal completion removes them. There are no registry files, heartbeat timers, or stale-owner checks. Reloaded instances cannot inspect retired instances' runs.
-- Resumable child sessions are held only in the owning extension instance's memory, including full tool payloads and model reasoning, for up to an hour after their last use.
-- Over-budget final handoffs are written to `<tmpdir>/pi-subagent-handoff-*/handoff.md` (directory `0700`, file `0600`). They hold assistant text only and are not deleted automatically.
+**Recovery:** check `/agents` and the working tree. A missing run record doesn't prove
+every child process has stopped. Wait for running work to finish, or stop Pi on purpose
+and look for leftover processes. Don't reload to get around running work.
 
-### Recovery
+### Troubleshooting
 
-1. Inspect `/agents` and the working tree. An absent run record does not prove all descendant processes have stopped, particularly after reload.
-2. If a subagent is still running, wait for settlement or deliberately stop Pi and inspect its descendants. Do not reload to bypass ongoing work.
-
-Do not commit your agent directory, credentials, runtime snapshots, or session transcripts to this repository.
-
-## Troubleshooting
-
-| Symptom                                    | Check                                                                                                                                                                     |
-| ------------------------------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Unknown model / matches several models     | Name a model listed under `enabledModels` in Pi settings; use `provider/id` when a short name is ambiguous.                                                               |
-| Model unavailable / authentication failure | Use a model configured and authenticated in Pi settings or `models.json`. Parent extension-only providers and runtime-only credentials are not inherited.                 |
-| Custom tool unavailable                    | Children deliberately expose built-in tools only.                                                                                                                         |
-| Project trust rejection                    | Children load project settings and context files, so a project with `.pi` resources must be trusted through Pi.                                                           |
-| Capacity quarantined after a timeout       | Unsettled work still owns all slots, so waiting tasks fail rather than hang. Inspect `/agents`; do not reload to bypass active work. See cancellation and recovery above. |
-| Service initialization keeps failing       | Initialization is shared and cached, including failure. Correct configuration, then reload once old work is confirmed stopped.                                            |
+| Symptom                                | Check                                                                                                            |
+| -------------------------------------- | ---------------------------------------------------------------------------------------------------------------- |
+| Unknown model / matches several models | Name a model listed under `enabledModels` in Pi settings; use `provider/id` when a short name is ambiguous.      |
+| Model is not available to subagents    | The model must be set up in Pi, or come from a native provider that an extension registered in the main session. |
+| Authentication failure                 | Use a model authenticated in Pi. Credentials that exist only at runtime, such as `--api-key`, don't carry over.  |
+| Custom tool unavailable                | Subagents only get built-in tools.                                                                               |
+| Project trust rejection                | Subagents load project settings and context files, so a project with `.pi` resources must be trusted in Pi.      |
+| All slots blocked after a timeout      | Unfinished work still holds every slot. Check `/agents`; see cancellation above.                                 |
+| Setup keeps failing                    | Setup failures are cached. Fix the configuration, then reload once old work has stopped.                         |
 
 ## Development
 
-```bash
+```sh
 npm ci
 npm run check          # strict types, formatting, offline tests
-npm run test:package   # pack, unpack, and load via the real Pi extension loader
+npm run test:package   # pack, unpack and load via the real Pi extension loader
 npm run format
 ```
 
-Tests include fake-session fault injection, behavioral tool registration/rendering, a real SDK fake-provider resume round trip, and an unpacked-package load check. They do not need API credentials. CI tests Node 24 on Linux/macOS and Node 26 on Linux.
+Requires Node.js 24+. The tests inject faults into fake sessions, check that tools
+register and render correctly, run a real SDK resume round trip against a fake provider,
+and load the unpacked package. No API credentials are needed. CI runs Node 24 on Linux
+and macOS and Node 26 on Linux.
 
-See [architecture](docs/architecture.md) for design trade-offs and [benchmarks](docs/benchmarks.md) for opt-in live diagnostics. No performance improvement is claimed without reproducible measurements.
+See [architecture](docs/architecture.md) for design trade-offs and
+[benchmarks](docs/benchmarks.md) for optional live diagnostics. No performance gains are
+claimed without reproducible measurements.
 
 ## License
 
-[MIT](LICENSE). Derived portions of Pi's subagent example retain their original notice; see [NOTICE](NOTICE).
+[MIT](LICENSE) © 2026 Michael Brunner. Parts derived from Pi's subagent example keep
+their original notice; see [NOTICE](NOTICE).

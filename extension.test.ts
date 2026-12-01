@@ -5,6 +5,7 @@ import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fauxProvider, fauxAssistantMessage, getCurrentTools, InMemoryCredentialStore } from "@earendil-works/pi-ai";
 import {
+	ModelRegistry,
 	ModelRuntime,
 	SessionManager,
 	SettingsManager,
@@ -156,7 +157,7 @@ test(
 				isProjectTrusted: () => true,
 				sessionManager: parent,
 				scopedModels: [{ model: faux.getModel() }],
-				modelRegistry: { getAvailable: () => [] },
+				modelRegistry: { getAvailable: () => [], getRegisteredNativeProvider: () => undefined },
 			} as unknown as ExtensionToolContext;
 			register(pi, async () => ({ modelRuntime }));
 			for (const name of ["load_subagents", "subagent"]) {
@@ -314,13 +315,32 @@ test(
 			await run({ model: "faux", task: "x", thinkingLevel: "high" });
 			await run({ thinkingLevel: "medium", tasks: [{ model: "faux", task: "x" }] });
 			assert.deepEqual(seen, ["low", "high", "medium"]);
-			// A parent model from an extension-registered provider does not exist in a child.
+			// A provider that a parent extension registered is reused by the child, without loading that extension.
+			const parentRuntime = await ModelRuntime.create({
+				credentials: new InMemoryCredentialStore(),
+				modelsPath: null,
+				modelsStorePath: join(root, "parent-models-store.json"),
+				allowModelNetwork: false,
+				refreshOnCreate: false,
+			});
+			const extension = fauxProvider({ provider: "claude-code", models: [{ id: "faux" }], tokensPerSecond: Infinity });
+			parentRuntime.registerNativeProvider(extension.provider);
+			const inheriting = { ...ctx, model: extension.getModel(), modelRegistry: new ModelRegistry(parentRuntime) };
+			extension.setResponses([fauxAssistantMessage("inherited provider result")]);
+			const inherited = await tools
+				.get("subagent")!
+				.execute("call", { task: "x" }, undefined, undefined, inheriting as never);
+			assert.match(JSON.stringify(inherited.content), /inherited provider result/);
+			assert.equal((inherited.details as any).results[0].requestedModel, "claude-code/faux");
+			// The registration stays out of the shared runtime.
+			assert.equal(modelRuntime.getModel("claude-code", "faux"), undefined);
+			// A model that neither the child runtime nor a parent-registered provider knows cannot run.
 			const foreign = await tools.get("subagent")!.execute("call", { task: "x" }, undefined, undefined, {
 				...ctx,
 				model: { provider: "claude-code", id: "faux" },
 			} as never);
 			assert.equal(foreign.isError, true);
-			assert.match(JSON.stringify(foreign.content), /claude-code\/faux is not available to subagents.*pass model/);
+			assert.match(JSON.stringify(foreign.content), /claude-code\/faux is not available to subagents; pass model/);
 			assert.equal((foreign.details as any).results[0].resumeId, undefined);
 			await assert.rejects(
 				invoke("subagent", { resume: id, tasks: [{ model: "faux", task: "x" }] }),
@@ -384,7 +404,11 @@ test(
 			await assert.rejects(invoke("subagent", { model: "", task: "test" }), /Unknown model ""/);
 			assert.equal(faux.getPendingResponseCount(), 0);
 			// Without enabledModels, any available model can be named.
-			const unscoped = { ...ctx, scopedModels: [], modelRegistry: { getAvailable: () => [faux.getModel()] } };
+			const unscoped = {
+				...ctx,
+				scopedModels: [],
+				modelRegistry: { getAvailable: () => [faux.getModel()], getRegisteredNativeProvider: () => undefined },
+			};
 			faux.setResponses([fauxAssistantMessage("unscoped result")]);
 			const unscopedResult = await tools
 				.get("subagent")!

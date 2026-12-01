@@ -403,7 +403,12 @@ export default function (pi: ExtensionAPI, sdkServices = createLazySdkRunnerServ
 					results: results.map(sanitize),
 					elapsedMs: performance.now() - startedAt,
 				});
-			const context = { cwd, sdkServices, runRegistry, signal };
+			const context = {
+				cwd,
+				sdkServices: async () => ({ ...(await sdkServices()), parentModelRegistry: ctx.modelRegistry }),
+				runRegistry,
+				signal,
+			};
 			if (params.tasks && params.tasks.length > 0) {
 				const tasks = prepare(params.tasks, ctx, params);
 				// Every child event redraws the whole batch, so sanitize each finished row only once.

@@ -1,5 +1,6 @@
 import type {
 	DefaultResourceLoader,
+	ModelRegistry,
 	ModelRuntime,
 	SettingsManager as SettingsManagerType,
 } from "@earendil-works/pi-coding-agent";
@@ -22,7 +23,10 @@ import type {
 	SdkTimerApi,
 } from "./sdk-runner-core.ts";
 
-export type SdkRunnerServices = CoreSdkRunnerServices<ModelRuntime>;
+export type SdkRunnerServices = CoreSdkRunnerServices<ModelRuntime> & {
+	/** The parent's registry, whose extension-registered native providers a child may reuse. */
+	parentModelRegistry?: Pick<ModelRegistry, "getRegisteredNativeProvider">;
+};
 export type SdkRunnerServicesSource =
 	| SdkRunnerServices
 	| PromiseLike<SdkRunnerServices>
@@ -223,11 +227,24 @@ function throwIfSetupAborted(request: SdkTaskRequest): void {
 }
 
 async function createSdkSession(request: SdkTaskRequest, services: SdkRunnerServices): Promise<AgentSession> {
-	const { createAgentSession, getAgentDir, SessionManager, SettingsManager } = await loadPiCodingAgent();
+	const { createAgentSession, getAgentDir, ModelRuntime, SessionManager, SettingsManager } = await loadPiCodingAgent();
 	const agentDir = getAgentDir();
-	if (services.modelRuntime.getModel(request.model.provider, request.model.id) === undefined) {
+	const { provider, id } = request.model;
+	let modelRuntime = services.modelRuntime;
+	if (modelRuntime.getModel(provider, id) === undefined) {
+		// Children load no extensions, so a provider one of them registered is taken from the parent.
+		const registration = services.parentModelRegistry?.getRegisteredNativeProvider(provider);
+		if (registration !== undefined) {
+			// A runtime of its own: in the shared one the registration would affect other dispatches.
+			modelRuntime = await ModelRuntime.create({ refreshOnCreate: false });
+			throwIfSetupAborted(request);
+			modelRuntime.registerNativeProvider(registration);
+		}
+	}
+	const model = modelRuntime.getModel(provider, id);
+	if (model === undefined) {
 		throw new Error(
-			`Model ${modelReference(request.model)} is not available to subagents, which load no extensions; pass model to choose another`,
+			`Model ${modelReference(request.model)} is not available to subagents; pass model to choose another`,
 		);
 	}
 	// Child sessions stay in memory: nothing about a dispatch is written to disk.
@@ -246,8 +263,8 @@ async function createSdkSession(request: SdkTaskRequest, services: SdkRunnerServ
 	const { session } = await createAgentSession({
 		cwd: request.cwd,
 		agentDir,
-		modelRuntime: services.modelRuntime,
-		model: request.model,
+		modelRuntime,
+		model,
 		thinkingLevel: request.thinkingLevel,
 		resourceLoader: loader,
 		sessionManager,
