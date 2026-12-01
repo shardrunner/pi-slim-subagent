@@ -7,7 +7,7 @@ read_when:
 
 # Implement-review workflow
 
-`/implement-review <task>` explicitly authorizes a bounded advanced-subagent workflow. Normal sessions retain the global opt-in policy and do not delegate unless instructed.
+`/implement-review <task>` explicitly authorizes a bounded subagent workflow. Normal sessions retain the global opt-in policy and do not delegate unless instructed.
 
 The command sends the parent agent a generated orchestration prompt with this fixed sequence. The parent keeps the subagent id from each first dispatch and passes it as `resume` for the follow-up:
 

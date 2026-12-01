@@ -19,7 +19,7 @@ import {
 } from "@earendil-works/pi-coding-agent";
 import { Type } from "typebox";
 import register from "./index.ts";
-import { renderAdvancedDispatchResult, renderCompactDispatchResult } from "./renderers.ts";
+import { renderDispatchResult } from "./renderers.ts";
 import { parseAgentDefinition, loadAgentsFromDir } from "./agents.ts";
 import { boundWithSpill, formatParallelHandoff } from "./handoffs.ts";
 import {
@@ -183,7 +183,7 @@ test(
 		const events = new Map<string, (...args: any[]) => any>();
 		const tools = new Map<string, ToolDefinition<any>>();
 		const commands = new Map<string, { handler: (args: string, ctx: any) => Promise<void> }>();
-		let active: string[] = ["read", "subagent", "load_subagents", "subagent_advanced"];
+		let active: string[] = ["read", "subagent", "load_subagents"];
 		const pi = {
 			on: (name: string, handler: (...args: any[]) => any) => events.set(name, handler),
 			registerTool: (tool: ToolDefinition<any>) => tools.set(tool.name, tool),
@@ -225,7 +225,7 @@ test(
 				ui: { notify: (message: string, level?: string) => notifications.push({ message, level }) },
 			} as unknown as ExtensionToolContext;
 			register(pi, async () => ({ modelRuntime }));
-			for (const name of ["load_subagents", "subagent", "subagent_advanced"]) {
+			for (const name of ["load_subagents", "subagent"]) {
 				assert.equal(tools.get(name)!.exposure, "model-only");
 			}
 			assert.equal(events.has("tool_result"), false);
@@ -248,35 +248,40 @@ test(
 			const invoke = async (name: string, args: Record<string, unknown>) =>
 				tools.get(name)!.execute("call", args, undefined, undefined, ctx);
 			const loaded = await invoke("load_subagents", {});
-			assert.ok(active.includes("subagent"), `compact tool not activated: ${active}`);
-			assert.ok(active.includes("subagent_advanced"), `advanced tool not activated: ${active}`);
+			assert.deepEqual(active, ["read", "load_subagents", "subagent"]);
 			assert.match(JSON.stringify(loaded.content), /Available agents:/);
-			assert.deepEqual((loaded.details as any).added.sort(), ["subagent", "subagent_advanced"]);
+			assert.deepEqual((loaded.details as any).added, ["subagent"]);
 			const alreadyLoaded = await invoke("load_subagents", {});
 			assert.match(JSON.stringify(alreadyLoaded.content), /already enabled/);
 			assert.deepEqual((alreadyLoaded.details as any).added, []);
 			assert.match(tools.get("load_subagents")!.promptSnippet ?? "", /on demand/);
-			// Tree navigation before the loader call hides the dispatch tools again.
+			// Tree navigation before the loader call hides the dispatch tool again.
 			await events.get("session_tree")!({ type: "session_tree", newLeafId: null, oldLeafId: null }, ctx);
 			assert.deepEqual(active, ["read", "load_subagents"]);
 			parent.appendMessage({
 				role: "toolResult",
 				toolCallId: "load",
 				toolName: "load_subagents",
-				content: [{ type: "text", text: "Enabled subagent and subagent_advanced." }],
-				details: { added: ["subagent", "subagent_advanced"] },
+				content: [{ type: "text", text: "Enabled subagent." }],
+				details: { added: ["subagent"] },
 				isError: false,
 				timestamp: Date.now(),
 			});
 			await events.get("session_tree")!({ type: "session_tree", newLeafId: null, oldLeafId: null }, ctx);
-			assert.deepEqual(active, ["read", "load_subagents", "subagent", "subagent_advanced"]);
+			assert.deepEqual(active, ["read", "load_subagents", "subagent"]);
 			const theme = { fg: (_color: string, text: string) => text, bold: (text: string) => text } as Theme;
 			assert.doesNotThrow(() => tools.get("subagent")!.renderCall!({}, theme, {} as never).render(80));
-			const compactSchema = tools.get("subagent")!.parameters as { properties: Record<string, unknown> };
-			assert.deepEqual(Object.keys(compactSchema.properties).sort(), ["agent", "cwd", "resume", "task"]);
-			const advancedSchema = tools.get("subagent_advanced")!.parameters as { properties: Record<string, unknown> };
-			assert.ok(!("chain" in advancedSchema.properties));
-			assert.ok(!("continuation" in advancedSchema.properties));
+			const schema = tools.get("subagent")!.parameters as { properties: Record<string, unknown> };
+			assert.deepEqual(Object.keys(schema.properties).sort(), [
+				"agent",
+				"agentScope",
+				"cwd",
+				"resume",
+				"task",
+				"tasks",
+				"thinkingLevel",
+				"timeoutSeconds",
+			]);
 
 			const parentTranscripts = readdirSync(root, { recursive: true, encoding: "utf8" }).filter((file) =>
 				file.endsWith(".jsonl"),
@@ -307,7 +312,7 @@ test(
 			const transcripts = () =>
 				readdirSync(root, { recursive: true, encoding: "utf8" }).filter((file) => file.endsWith(".jsonl"));
 			faux.setResponses([fauxAssistantMessage("remember the codeword walnut")]);
-			const created = await invoke("subagent_advanced", { agent: "test", task: "Remember walnut" });
+			const created = await invoke("subagent", { agent: "test", task: "Remember walnut" });
 			assert.equal(created.isError, false);
 			const id = (created.details as any).results[0].resumeId;
 			assert.match(id, /^[a-f0-9]{6}$/);
@@ -318,20 +323,20 @@ test(
 					return fauxAssistantMessage("walnut");
 				},
 			]);
-			const resumed = await invoke("subagent_advanced", { resume: id, task: "What was the codeword?" });
+			const resumed = await invoke("subagent", { resume: id, task: "What was the codeword?" });
 			assert.equal(resumed.isError, false);
 			assert.match(JSON.stringify(resumed.content), /walnut/);
 			assert.equal((resumed.details as any).results[0].resumeId, id);
 			assert.equal((resumed.details as any).results[0].agent, "test");
 
-			// A parallel batch can mix a resumed subagent with a new one, and the compact tool resumes too.
+			// A parallel batch can mix a resumed subagent with a new one, and either can be resumed afterwards.
 			faux.setResponses([
 				(context) =>
 					fauxAssistantMessage(JSON.stringify(context.messages).includes("walnut") ? "still walnut" : "new agent"),
 				(context) =>
 					fauxAssistantMessage(JSON.stringify(context.messages).includes("walnut") ? "still walnut" : "new agent"),
 			]);
-			const batch = await invoke("subagent_advanced", {
+			const batch = await invoke("subagent", {
 				tasks: [
 					{ resume: id, task: "Repeat the codeword" },
 					{ agent: "test", task: "Say hello" },
@@ -347,17 +352,17 @@ test(
 			faux.setResponses([
 				(context) => {
 					assert.match(JSON.stringify(context.messages), /Say hello/);
-					return fauxAssistantMessage("compact resume");
+					return fauxAssistantMessage("second resume");
 				},
 			]);
-			const compactResumed = await invoke("subagent", { resume: secondId, task: "Again" });
-			assert.match(JSON.stringify(compactResumed.content), /compact resume/);
+			const secondResumed = await invoke("subagent", { resume: secondId, task: "Again" });
+			assert.match(JSON.stringify(secondResumed.content), /second resume/);
 
 			// A rejected call leaves the sessions it named resumable.
-			await assert.rejects(invoke("subagent_advanced", { resume: id, agent: "other", task: "x" }), /is agent "test"/);
-			await assert.rejects(invoke("subagent_advanced", { resume: id, cwd: root, task: "x" }), /keeps its cwd/);
+			await assert.rejects(invoke("subagent", { resume: id, agent: "other", task: "x" }), /is agent "test"/);
+			await assert.rejects(invoke("subagent", { resume: id, cwd: root, task: "x" }), /keeps its cwd/);
 			await assert.rejects(
-				invoke("subagent_advanced", {
+				invoke("subagent", {
 					tasks: [
 						{ resume: id, task: "x" },
 						{ resume: "nope", task: "y" },
@@ -366,7 +371,7 @@ test(
 				/Unknown subagent id "nope"/,
 			);
 			await assert.rejects(
-				invoke("subagent_advanced", {
+				invoke("subagent", {
 					tasks: [
 						{ resume: id, task: "x" },
 						{ resume: id, task: "y" },
@@ -374,14 +379,14 @@ test(
 				}),
 				/still running/,
 			);
-			await assert.rejects(invoke("subagent_advanced", { tasks: [{ task: "x" }] }), /Provide agent/);
+			await assert.rejects(invoke("subagent", { tasks: [{ task: "x" }] }), /Provide agent/);
 			await assert.rejects(
-				invoke("subagent_advanced", { resume: id, tasks: [{ agent: "test", task: "x" }] }),
+				invoke("subagent", { resume: id, tasks: [{ agent: "test", task: "x" }] }),
 				/put resume on the task/,
 			);
 			await assert.rejects(invoke("subagent", { resume: id, cwd: "/nonexistent", task: "x" }), /keeps its cwd/);
 			faux.setResponses([fauxAssistantMessage("walnut once more")]);
-			const afterRejections = await invoke("subagent_advanced", { resume: id, task: "And again?" });
+			const afterRejections = await invoke("subagent", { resume: id, task: "And again?" });
 			assert.match(JSON.stringify(afterRejections.content), /walnut once more/);
 
 			// A child still stopping after a timeout keeps its id, which reads as running until it settles.
@@ -389,18 +394,18 @@ test(
 			faux.setResponses([
 				() => new Promise((resolve) => (finishSlowReply = () => resolve(fauxAssistantMessage("too late")))),
 			]);
-			const slow = await invoke("subagent_advanced", { agent: "test", task: "Take your time", timeoutSeconds: 0.05 });
+			const slow = await invoke("subagent", { agent: "test", task: "Take your time", timeoutSeconds: 0.05 });
 			assert.equal(slow.isError, true);
 			assert.equal((slow.details as any).results[0].timedOut, true);
 			const slowId = (slow.details as any).results[0].resumeId;
 			assert.match(slowId, /^[a-f0-9]{6}$/);
-			await assert.rejects(invoke("subagent_advanced", { resume: slowId, task: "Anything yet?" }), /still running/);
+			await assert.rejects(invoke("subagent", { resume: slowId, task: "Anything yet?" }), /still running/);
 			finishSlowReply();
 			faux.setResponses([fauxAssistantMessage("recovered")]);
 			let recovered;
 			for (let attempt = 0; recovered === undefined; attempt++) {
 				try {
-					recovered = await invoke("subagent_advanced", { resume: slowId, task: "What did you find?" });
+					recovered = await invoke("subagent", { resume: slowId, task: "What did you find?" });
 				} catch (error: unknown) {
 					if (attempt > 200 || !/still running/.test(String(error))) throw error;
 					await new Promise((resolve) => setTimeout(resolve, 10));
@@ -413,27 +418,24 @@ test(
 			await events.get("session_shutdown")!({}, ctx);
 			register(pi, async () => ({ modelRuntime }));
 			await events.get("session_start")!({ reason: "reload" }, ctx);
-			await assert.rejects(
-				invoke("subagent_advanced", { resume: id, task: "What was the codeword?" }),
-				/Unknown subagent id/,
-			);
+			await assert.rejects(invoke("subagent", { resume: id, task: "What was the codeword?" }), /Unknown subagent id/);
 
 			const failure = await invoke("subagent", { agent: "missing", task: "test" });
 			assert.equal(failure.isError, true);
 			assert.equal((failure.details as any).results[0].state, "failed");
 			assert.ok(failure.usage);
-			const advancedFailure = await invoke("subagent_advanced", { agent: "missing", task: "test" });
-			assert.equal(advancedFailure.isError, true);
-			assert.deepEqual(advancedFailure.content, [
-				{ type: "text", text: 'Agent failed: Unknown agent: "missing". Available agents: "test".' },
-			]);
-			assert.equal((advancedFailure.details as any).results[0].resumeId, undefined);
-			assert.equal((advancedFailure.details as any).mode, "single");
-			assert.equal((advancedFailure.details as any).results[0].state, "failed");
-			assert.deepEqual((advancedFailure.details as any).results[0].usage, createEmptyUsage());
-			assert.deepEqual(advancedFailure.usage, failure.usage);
+			const failureText = (failure.content[0] as { text: string }).text;
+			assert.ok(
+				failureText.startsWith('Agent failed: Unknown agent: "missing". Available agents: "test".'),
+				failureText,
+			);
+			// A failed dispatch names skipped agent definitions, which may be why the agent is missing.
+			assert.ok(failureText.includes(malformedPath), failureText);
+			assert.equal((failure.details as any).results[0].resumeId, undefined);
+			assert.equal((failure.details as any).mode, "single");
+			assert.deepEqual((failure.details as any).results[0].usage, createEmptyUsage());
 			faux.setResponses([fauxAssistantMessage("parallel success")]);
-			const mixed = await invoke("subagent_advanced", {
+			const mixed = await invoke("subagent", {
 				tasks: [
 					{ agent: "test", task: "test" },
 					{ agent: "missing", task: "test" },
@@ -446,15 +448,15 @@ test(
 			);
 			assert.ok(mixed.usage);
 			await assert.rejects(
-				invoke("subagent_advanced", { agent: "test", task: "one", tasks: [{ agent: "test", task: "two" }] }),
+				invoke("subagent", { agent: "test", task: "one", tasks: [{ agent: "test", task: "two" }] }),
 				/exactly one/,
 			);
 			await assert.rejects(
-				invoke("subagent_advanced", { chain: [{ agent: "test", task: "one" }] }),
+				invoke("subagent", { chain: [{ agent: "test", task: "one" }] }),
 				/chain mode is no longer supported/i,
 			);
 			await assert.rejects(
-				invoke("subagent_advanced", { agent: "test", task: "one", chain: [] }),
+				invoke("subagent", { agent: "test", task: "one", chain: [] }),
 				/chain mode is no longer supported/i,
 			);
 			await events.get("session_shutdown")!({}, ctx);
@@ -489,7 +491,7 @@ test(
 			});
 			const faux = fauxProvider({ provider: "exposure-test", tokensPerSecond: Infinity });
 			modelRuntime.registerNativeProvider(faux.provider);
-			const names = ["load_subagents", "subagent", "subagent_advanced"];
+			const names = ["load_subagents", "subagent"];
 			const settingsManager = SettingsManager.inMemory({ defaultTools: ["codemode"], compaction: { enabled: false } });
 			const loader = new DefaultResourceLoader({
 				cwd: root,
@@ -541,7 +543,6 @@ test(
 						const declared = getCurrentTools(context.messages).map((tool) => tool.name);
 						assert.ok(declared.includes("load_subagents"));
 						assert.ok(!declared.includes("subagent"));
-						assert.ok(!declared.includes("subagent_advanced"));
 						return call("load_subagents");
 					},
 					(context) => {
@@ -679,23 +680,15 @@ test("renderers show active state and render completed output only once", () => 
 		content: [{ type: "text" as const, text: "working" }],
 		details: { mode: "single" as const, agentScope: "user" as const, projectAgentsDir: null, results: [running] },
 	};
-	assert.match(renderCompactDispatchResult(partial, false, true, theme).render(80).join("\n"), /⏳/);
-	assert.match(
-		renderAdvancedDispatchResult(partial, { expanded: false, isPartial: true }, theme).render(80).join("\n"),
-		/⏳/,
-	);
+	assert.match(renderDispatchResult(partial, { expanded: false, isPartial: true }, theme).render(80).join("\n"), /⏳/);
 	const parallel = { ...partial, details: { ...partial.details, mode: "parallel" as const } };
-	const lines = renderAdvancedDispatchResult(parallel, { expanded: false, isPartial: true }, theme)
-		.render(80)
-		.join("\n");
+	const lines = renderDispatchResult(parallel, { expanded: false, isPartial: true }, theme).render(80).join("\n");
 	assert.match(lines, /0\/1 done, 1 running/);
 	const final = {
 		...partial,
 		content: [{ type: "text" as const, text: "unique final output" }],
 		details: { ...partial.details, results: [{ ...running, state: "succeeded" as const }] },
 	};
-	const expanded = renderAdvancedDispatchResult(final, { expanded: true, isPartial: false }, theme)
-		.render(80)
-		.join("\n");
+	const expanded = renderDispatchResult(final, { expanded: true, isPartial: false }, theme).render(80).join("\n");
 	assert.equal(expanded.split("unique final output").length - 1, 1);
 });

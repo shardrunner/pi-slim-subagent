@@ -44,21 +44,20 @@ Once hosted, the same package can be installed with `pi install git:github.com/<
 
 ## What it does
 
-| Entry point                | Purpose                                                                     |
-| -------------------------- | --------------------------------------------------------------------------- |
-| `load_subagents` tool      | Only tool loaded at startup; enables both dispatch tools on demand          |
-| `subagent` tool            | One user-scoped dispatch or resume with a compact schema (loaded on demand) |
-| `subagent_advanced` tool   | Single, parallel, resume, overrides, and project agents                     |
-| `/agents [run-id-prefix]`  | Inspect this instance's active runs without a model call (TUI/RPC)          |
-| `/implement-review <task>` | Ask the parent to follow a bounded implement/review protocol                |
+| Entry point                | Purpose                                                                    |
+| -------------------------- | -------------------------------------------------------------------------- |
+| `load_subagents` tool      | Only tool loaded at startup; enables the `subagent` tool on demand         |
+| `subagent` tool            | Single, parallel, resume, overrides, and project agents (loaded on demand) |
+| `/agents [run-id-prefix]`  | Inspect this instance's active runs without a model call (TUI/RPC)         |
+| `/implement-review <task>` | Ask the parent to follow a bounded implement/review protocol               |
 
-Only `load_subagents` is active at startup (plus a one-line prompt snippet so the model knows delegation exists). Calling it enables both dispatch tools and returns the agent catalog; the catalog is no longer embedded in an always-visible schema. Agent definitions are rediscovered on dispatch; `/reload` refreshes the advertised catalog. In `print`/JSON mode, UI-only commands do not provide interactive inspection.
+Only `load_subagents` is active at startup (plus a one-line prompt snippet so the model knows delegation exists). Calling it enables the `subagent` tool and returns the agent catalog; the catalog is no longer embedded in an always-visible schema. Agent definitions are rediscovered on dispatch; `/reload` refreshes the advertised catalog. In `print`/JSON mode, UI-only commands do not provide interactive inspection.
 
-On `session_start`, both dispatch tools stay hidden unless the branch history shows a prior loader call (via persisted `details.added`), so resume restores a previously loaded loadout without leaking schemas into fresh sessions. If compaction drops the loader record, the model simply calls `load_subagents` again (one cheap call).
+On `session_start`, the `subagent` tool stays hidden unless the branch history shows a prior loader call (via persisted `details.added`), so resume restores a previously loaded loadout without leaking schemas into fresh sessions. If compaction drops the loader record, the model simply calls `load_subagents` again (one cheap call).
 
-All three orchestration tools use `model-only` exposure: the parent model calls them directly, including in codemode-only mode. They are not callable through codemode scripts or `ctx.executeTool()`, preserving the direct transcript records used for activation.
+Both tools use `model-only` exposure: the parent model calls them directly, including in codemode-only mode. They are not callable through codemode scripts or `ctx.executeTool()`, preserving the direct transcript records used for activation.
 
-Advanced activation and “only when requested” instructions are **model guidance**, not an authorization boundary.
+Activation and “only when requested” instructions are **model guidance**, not an authorization boundary.
 
 ### Parallel work
 
@@ -66,7 +65,7 @@ Advanced activation and “only when requested” instructions are **model guida
 Run two explorers in parallel: one inspect authentication, one inspect session storage.
 ```
 
-Advanced tool shapes:
+Tool shapes:
 
 ```json
 {
@@ -131,7 +130,7 @@ Inspect the requested scope and return concise, evidence-backed findings.
 | --------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
 | Concurrent child sessions   | 4 shared across single dispatches and batches in a loaded extension module instance                                                                                                                    |
 | Default task timeout        | 1500 seconds (25 minutes), including SDK setup after admission                                                                                                                                         |
-| Advanced timeout override   | Finite positive seconds, at most 7200                                                                                                                                                                  |
+| Timeout override            | Finite positive seconds, at most 7200                                                                                                                                                                  |
 | Individual final handoff    | 24 KiB / 600 lines; the excess is truncated and the full text saved to a temp file named in the output                                                                                                 |
 | Combined parallel handoff   | 50 KiB / 2000 lines; only the largest results are shrunk (and saved in full) when a batch exceeds it. Each result keeps at least 512 bytes / 8 lines, so batches of roughly 90+ long results exceed it |
 | Retained collector messages | Up to 32 messages / 64 KiB; SDK context management is separate                                                                                                                                         |

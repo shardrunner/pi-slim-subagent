@@ -16,11 +16,7 @@ import {
 import type { AgentConfig } from "./agents.ts";
 import { buildImplementReviewWorkflowPrompt } from "./implement-review.ts";
 import { isForbiddenPiJsonModeArgv } from "./sdk-smoke.ts";
-import {
-	reconcileDynamicallyLoadedTool,
-	reconcileDynamicallyLoadedTools,
-	wasToolDynamicallyLoaded,
-} from "./tool-activation.ts";
+import { reconcileDynamicallyLoadedTool, wasToolDynamicallyLoaded } from "./tool-activation.ts";
 import {
 	aggregateNestedUsage,
 	appendAgentSystemPrompt,
@@ -220,7 +216,7 @@ test("selects item timeout before top-level timeout and rejects disabled deadlin
 
 test("builds a bounded opt-in implement-review workflow that resumes by subagent id", () => {
 	const prompt = buildImplementReviewWorkflowPrompt("Add exact TCP reads");
-	assert.match(prompt, /explicitly authorizes the bounded advanced-subagent workflow/i);
+	assert.match(prompt, /explicitly authorizes the bounded subagent workflow/i);
 	assert.match(prompt, /Add exact TCP reads/);
 	assert.match(prompt, /Dispatch agent `implementor`.*Keep the subagent id/s);
 	assert.match(prompt, /dispatch agent `code-reviewer`.*Keep the subagent id/s);
@@ -320,20 +316,20 @@ test("restores dynamically loaded tools while preserving explicit active-tool se
 	const marker = [
 		{
 			type: "message",
-			message: { role: "toolResult", details: { added: ["subagent", "subagent_advanced"] } },
+			message: { role: "toolResult", details: { added: ["subagent"] } },
 		},
 	];
-	assert.equal(wasToolDynamicallyLoaded([], "subagent_advanced"), false);
+	assert.equal(wasToolDynamicallyLoaded([], "subagent"), false);
 	assert.equal(
 		wasToolDynamicallyLoaded(
 			[
-				{ type: "active_tools_change", activeToolNames: ["read", "subagent_advanced"] },
+				{ type: "active_tools_change", activeToolNames: ["read", "subagent"] },
 				{
 					type: "message",
-					message: { role: "toolResult", details: { added: ["subagent_advanced"] } },
+					message: { role: "toolResult", details: { added: ["subagent"] } },
 				},
 			],
-			"subagent_advanced",
+			"subagent",
 		),
 		true,
 	);
@@ -345,7 +341,7 @@ test("restores dynamically loaded tools while preserving explicit active-tool se
 					message: { role: "toolResult", details: { added: ["another_tool"] } },
 				},
 			],
-			"subagent_advanced",
+			"subagent",
 		),
 		false,
 	);
@@ -358,39 +354,20 @@ test("restores dynamically loaded tools while preserving explicit active-tool se
 		),
 		false,
 	);
+	assert.deepEqual(reconcileDynamicallyLoadedTool([], ["read", "subagent"], "load_subagents", "subagent"), [
+		"read",
+		"subagent",
+	]);
+	assert.deepEqual(reconcileDynamicallyLoadedTool(marker, ["read"], "load_subagents", "subagent"), ["read"]);
 	assert.deepEqual(
-		reconcileDynamicallyLoadedTool([], ["read", "subagent_advanced"], "load_subagents", "subagent_advanced"),
-		["read", "subagent_advanced"],
-	);
-	assert.deepEqual(reconcileDynamicallyLoadedTool(marker, ["read"], "load_subagents", "subagent_advanced"), ["read"]);
-	assert.deepEqual(
-		reconcileDynamicallyLoadedTool(
-			[],
-			["read", "load_subagents", "subagent_advanced"],
-			"load_subagents",
-			"subagent_advanced",
-		),
+		reconcileDynamicallyLoadedTool([], ["read", "load_subagents", "subagent"], "load_subagents", "subagent"),
 		["read", "load_subagents"],
 	);
-	assert.deepEqual(
-		reconcileDynamicallyLoadedTool(marker, ["read", "load_subagents"], "load_subagents", "subagent_advanced"),
-		["read", "load_subagents", "subagent_advanced"],
-	);
-	// Both dispatch tools hide behind the loader until it runs.
-	assert.deepEqual(
-		reconcileDynamicallyLoadedTools([], ["read", "load_subagents", "subagent", "subagent_advanced"], "load_subagents", [
-			"subagent",
-			"subagent_advanced",
-		]),
-		["read", "load_subagents"],
-	);
-	assert.deepEqual(
-		reconcileDynamicallyLoadedTools(marker, ["read", "load_subagents"], "load_subagents", [
-			"subagent",
-			"subagent_advanced",
-		]),
-		["read", "load_subagents", "subagent", "subagent_advanced"],
-	);
+	assert.deepEqual(reconcileDynamicallyLoadedTool(marker, ["read", "load_subagents"], "load_subagents", "subagent"), [
+		"read",
+		"load_subagents",
+		"subagent",
+	]);
 });
 
 test("rolls back the parent listener when deadline timer setup throws", () => {

@@ -79,60 +79,7 @@ function getDisplayItems(result: SubagentResultDetails): DisplayItem[] {
 	return result.toolCalls.map((name): DisplayItem => ({ type: "toolCall", name, args: {} }));
 }
 
-export function renderCompactDispatchResult(
-	result: AgentToolResult<SubagentDetails>,
-	expanded: boolean,
-	isPartial: boolean,
-	theme: {
-		fg(color: ThemeColor, text: string): string;
-		bold(text: string): string;
-	},
-): Text | Container {
-	const details = result.details;
-	const firstContent = result.content[0];
-	const output = firstContent?.type === "text" ? firstContent.text : "";
-	if (!details || details.results.length !== 1) return new Text(output || "(no output)", 0, 0);
-
-	const dispatch = details.results[0];
-	const failed = !isPartial && isFailedResult(dispatch);
-	const icon = isPartial ? theme.fg("warning", "⏳") : failed ? theme.fg("error", "✗") : theme.fg("success", "✓");
-	const status = formatResultStatus(dispatch);
-	const header = `${icon} ${theme.fg("toolTitle", theme.bold(dispatch.agent))}${
-		failed && status ? ` ${theme.fg("error", `[${status}]`)}` : ""
-	}`;
-	const usage = [formatUsageStats(dispatch.usage, dispatch.model), formatTimingFooter(dispatch.timing)]
-		.filter(Boolean)
-		.join(" ");
-
-	if (!expanded) {
-		const lines = output.split("\n");
-		const preview = lines.slice(0, 10).join("\n");
-		const boundedPreview = preview.length > 1200 ? `${preview.slice(0, 1200)}…` : preview;
-		let text = header;
-		if (boundedPreview) text += `\n${theme.fg("toolOutput", boundedPreview)}`;
-		if (lines.length > 10 || preview.length > 1200)
-			text += `\n${theme.fg("muted", keyHint("app.tools.expand", "to expand"))}`;
-		if (usage) text += `\n${theme.fg("dim", usage)}`;
-		return new Text(text, 0, 0);
-	}
-
-	const container = new Container();
-	container.addChild(new Text(header, 0, 0));
-	container.addChild(new Spacer(1));
-	container.addChild(new Text(theme.fg("muted", "─── Task ───"), 0, 0));
-	container.addChild(new Text(theme.fg("dim", dispatch.task), 0, 0));
-	if (output) {
-		container.addChild(new Spacer(1));
-		container.addChild(new Markdown(output.trim(), 0, 0, getMarkdownTheme()));
-	}
-	if (usage) {
-		container.addChild(new Spacer(1));
-		container.addChild(new Text(theme.fg("dim", usage), 0, 0));
-	}
-	return container;
-}
-
-export function renderAdvancedDispatchResult(
+export function renderDispatchResult(
 	result: AgentToolResult<unknown>,
 	{ expanded, isPartial }: { expanded: boolean; isPartial: boolean },
 	theme: Theme,

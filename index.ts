@@ -1,18 +1,16 @@
 /**
- * Subagent tools - Delegate tasks to specialized agents.
+ * Subagent tool - Delegate tasks to specialized agents.
  *
- * Of this extension's tools, only load_subagents is active at startup. It enables the compact tool
- * for one user-scoped dispatch and the advanced tool for single, parallel, project-agent, and
- * override requests.
- * Each dispatch starts a fresh in-process SDK session and returns a subagent id. Passing that id
- * as `resume` prompts the same session again while it is still held in memory.
+ * Only load_subagents is active at startup. It enables the subagent tool, which runs one task or a
+ * parallel batch. Each dispatch starts a fresh in-process SDK session and returns a subagent id;
+ * passing that id as `resume` prompts the same session again while it is still held in memory.
  */
 
 import type { AgentToolResult } from "@earendil-works/pi-agent-core";
 import { StringEnum } from "@earendil-works/pi-ai";
 import { CONFIG_DIR_NAME, type ExtensionAPI, type ExtensionContext } from "@earendil-works/pi-coding-agent";
 import { Text } from "@earendil-works/pi-tui";
-import { renderCompactDispatchResult, renderAdvancedDispatchResult } from "./renderers.ts";
+import { renderDispatchResult } from "./renderers.ts";
 import { boundFinalHandoffWithSpill, formatParallelHandoff, getHandoffText } from "./handoffs.ts";
 import { Type } from "typebox";
 import { type AgentScope, discoverAgents, discoverUserAgents, formatAgentList } from "./agents.ts";
@@ -48,12 +46,8 @@ import {
 } from "./sdk-runner-core.ts";
 import { ActiveRunRegistry, type RunSnapshot } from "./run-registry.ts";
 import { ResumableSessions, type ResumableSession } from "./resumable-sessions.ts";
-import { reconcileDynamicallyLoadedTools } from "./tool-activation.ts";
-import {
-	ADVANCED_SUBAGENT_LOADER_TOOL_NAME,
-	ADVANCED_SUBAGENT_TOOL_NAME,
-	COMPACT_SUBAGENT_TOOL_NAME,
-} from "./tool-names.ts";
+import { reconcileDynamicallyLoadedTool } from "./tool-activation.ts";
+import { SUBAGENT_LOADER_TOOL_NAME, SUBAGENT_TOOL_NAME } from "./tool-names.ts";
 const DETAILS_TEXT_MAX_BYTES = 2 * 1024;
 const DETAILS_TEXT_MAX_LINES = 80;
 const DETAILS_TOOL_CALL_LIMIT = 32;
@@ -217,13 +211,6 @@ const AgentScopeSchema = StringEnum(["user", "project", "both"] as const, {
 	default: "user",
 });
 
-const CompactSubagentParams = Type.Object({
-	agent: Type.Optional(Type.String({ description: "Name of the user-scoped agent to invoke" })),
-	task: Type.String({ description: "Task to delegate" }),
-	resume: ResumeParam,
-	cwd: Type.Optional(Type.String({ description: "Working directory; omit to inherit the parent cwd" })),
-});
-
 export const SubagentParams = Type.Object({
 	agent: Type.Optional(Type.String({ description: "Name of the agent to invoke (for single mode)" })),
 	task: Type.Optional(Type.String({ description: "Task to delegate (for single mode)" })),
@@ -332,11 +319,11 @@ export default function (pi: ExtensionAPI, sdkServices = createLazySdkRunnerServ
 
 	const reconcileDispatchTools = (ctx: ExtensionContext): void => {
 		const active = pi.getActiveTools();
-		const reconciled = reconcileDynamicallyLoadedTools(
+		const reconciled = reconcileDynamicallyLoadedTool(
 			ctx.sessionManager.getBranch(),
 			active,
-			ADVANCED_SUBAGENT_LOADER_TOOL_NAME,
-			[COMPACT_SUBAGENT_TOOL_NAME, ADVANCED_SUBAGENT_TOOL_NAME],
+			SUBAGENT_LOADER_TOOL_NAME,
+			SUBAGENT_TOOL_NAME,
 		);
 		if (reconciled !== active) pi.setActiveTools(reconciled);
 	};
@@ -347,98 +334,12 @@ export default function (pi: ExtensionAPI, sdkServices = createLazySdkRunnerServ
 	});
 
 	pi.on("session_tree", (_event, ctx) => {
-		// Navigating before the loader call must hide the dispatch tools again.
+		// Navigating before the loader call must hide the dispatch tool again.
 		reconcileDispatchTools(ctx);
 	});
 
 	pi.registerTool({
-		name: COMPACT_SUBAGENT_TOOL_NAME,
-		exposure: "model-only",
-		label: "Subagent",
-		description: [
-			"Delegate one task to a user-scoped subagent. The result ends with a subagent id; pass it as resume with a new task to continue that subagent with its context, within an hour of its last use.",
-			`Available agents: ${catalogText}.`,
-			SUBAGENT_DISPATCH_GUIDANCE,
-			"Omit cwd to inherit the parent working directory.",
-			`A final handoff over ${FINAL_HANDOFF_MAX_LINES} lines or ${FINAL_HANDOFF_MAX_BYTES} bytes is truncated, with the full text saved to a file named in the output.`,
-		].join(" "),
-		parameters: CompactSubagentParams,
-
-		async execute(_toolCallId, params, signal, onUpdate, ctx) {
-			const defaultCwd = validateChildCwd({
-				defaultCwd: ctx.cwd,
-				projectTrusted: ctx.isProjectTrusted(),
-				configDirName: CONFIG_DIR_NAME,
-			});
-			const cwd =
-				params.resume === undefined
-					? validateChildCwd({
-							requestedCwd: params.cwd,
-							defaultCwd,
-							projectTrusted: ctx.isProjectTrusted(),
-							configDirName: CONFIG_DIR_NAME,
-						})
-					: undefined;
-			const { agents, warnings } = discoverAgents(defaultCwd, "user");
-			reportDiscoveryWarnings(warnings, ctx);
-			const makeDetails = (results: SingleResult[], elapsedMs?: number): SubagentDetails => ({
-				mode: "single",
-				agentScope: "user",
-				projectAgentsDir: null,
-				results: results.map(sanitizeResultForDetails),
-				...(elapsedMs === undefined ? {} : { elapsedMs }),
-			});
-			const [resume] = checkoutResumes([params]);
-			const startedAt = performance.now();
-			const result = await runSingleAgent(
-				{ defaultCwd, agents, sdkServices, runRegistry, signal },
-				{
-					agentName: resume?.agent.name ?? params.agent!,
-					task: params.task,
-					cwd,
-					timeoutSeconds: selectTimeoutSeconds(undefined, undefined),
-					resume,
-				},
-				onUpdate
-					? (currentResult) =>
-							onUpdate({
-								content: [
-									{
-										type: "text",
-										text: boundFinalHandoff(getCurrentOutput(currentResult) || "(running...)"),
-									},
-								],
-								details: makeDetails([currentResult], performance.now() - startedAt),
-							})
-					: undefined,
-			);
-			settleResumes([result], [params]);
-			const elapsedMs = performance.now() - startedAt;
-			return {
-				content: [{ type: "text", text: finalHandoffText(result, warnings) }],
-				isError: isFailedResult(result),
-				details: makeDetails([result], elapsedMs),
-				usage: aggregateNestedUsage([result.usage]),
-			};
-		},
-
-		renderCall(args, theme) {
-			const task = args.task ?? "";
-			const preview = task.length > 60 ? `${task.slice(0, 60)}...` : task;
-			return new Text(
-				`${theme.fg("toolTitle", theme.bold("subagent "))}${theme.fg("accent", args.agent ?? (args.resume ? `resume ${args.resume}` : "…"))}\n  ${theme.fg("dim", preview)}`,
-				0,
-				0,
-			);
-		},
-
-		renderResult(result, { expanded, isPartial }, theme) {
-			return renderCompactDispatchResult(result as AgentToolResult<SubagentDetails>, expanded, isPartial, theme);
-		},
-	});
-
-	pi.registerTool({
-		name: ADVANCED_SUBAGENT_LOADER_TOOL_NAME,
+		name: SUBAGENT_LOADER_TOOL_NAME,
 		exposure: "model-only",
 		label: "Load Subagents",
 		description:
@@ -447,22 +348,16 @@ export default function (pi: ExtensionAPI, sdkServices = createLazySdkRunnerServ
 		parameters: Type.Object({}),
 		async execute() {
 			const active = pi.getActiveTools();
-			const added = [COMPACT_SUBAGENT_TOOL_NAME, ADVANCED_SUBAGENT_TOOL_NAME].filter((name) => !active.includes(name));
-			if (added.length === 0) {
+			if (active.includes(SUBAGENT_TOOL_NAME)) {
 				return {
 					content: [{ type: "text", text: `Subagent delegation is already enabled. ${catalogText}.` }],
 					details: { added: [] },
 				};
 			}
-			pi.setActiveTools([...new Set([...active, ...added])]);
+			pi.setActiveTools([...active, SUBAGENT_TOOL_NAME]);
 			return {
-				content: [
-					{
-						type: "text",
-						text: `Enabled ${added.join(" and ")}. Available agents: ${catalogText}. Use subagent for one task; use subagent_advanced for parallel, project-local, or override behavior.`,
-					},
-				],
-				details: { added },
+				content: [{ type: "text", text: `Enabled ${SUBAGENT_TOOL_NAME}. Available agents: ${catalogText}.` }],
+				details: { added: [SUBAGENT_TOOL_NAME] },
 			};
 		},
 	});
@@ -530,11 +425,12 @@ export default function (pi: ExtensionAPI, sdkServices = createLazySdkRunnerServ
 	});
 
 	pi.registerTool({
-		name: ADVANCED_SUBAGENT_TOOL_NAME,
+		name: SUBAGENT_TOOL_NAME,
 		exposure: "model-only",
-		label: "Subagent Advanced",
+		label: "Subagent",
 		description: [
 			"Delegate tasks to subagents: single (agent + task) or parallel (tasks).",
+			SUBAGENT_DISPATCH_GUIDANCE,
 			"Each result carries a subagent id; pass it as resume (in place of agent) with a new task to continue that subagent with its context, within an hour of its last use.",
 			`A final handoff over ${FINAL_HANDOFF_MAX_LINES} lines or ${FINAL_HANDOFF_MAX_BYTES} bytes, or the largest ones in a parallel batch over ${COMBINED_HANDOFF_MAX_LINES} lines or ${COMBINED_HANDOFF_MAX_BYTES} bytes, is truncated, with the full text saved to a file named in the output.`,
 			"Omit optional parameters to use their defaults.",
@@ -593,7 +489,7 @@ export default function (pi: ExtensionAPI, sdkServices = createLazySdkRunnerServ
 			const finalizeSingleResult = (result: SingleResult, elapsedMs: number): AgentToolResult<SubagentDetails> => {
 				const isError = isFailedResult(result);
 				return {
-					content: [{ type: "text", text: finalHandoffText(result) }],
+					content: [{ type: "text", text: finalHandoffText(result, discovery.warnings) }],
 					isError,
 					details: makeDetails("single")([result], elapsedMs),
 					usage: aggregateNestedUsage([result.usage]),
@@ -725,7 +621,7 @@ export default function (pi: ExtensionAPI, sdkServices = createLazySdkRunnerServ
 		},
 
 		renderResult(result, options, theme) {
-			return renderAdvancedDispatchResult(result, options, theme);
+			return renderDispatchResult(result, options, theme);
 		},
 	});
 }

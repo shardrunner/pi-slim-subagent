@@ -10,7 +10,7 @@ This is a personal automation tool with full user-level system access, not a sec
 - Tool allowlists restrict available SDK tools, not the capabilities of a shell granted by that allowlist. The sample reviewer omits all shells and mutation tools; customized agents may not.
 - Project-agent scope requires Pi project trust. Protected resources in an explicitly selected external cwd are rejected. Trust checks are not filesystem access controls: context files and tool reads can still contain hostile instructions.
 - Agent definitions are trusted configuration. Project definitions override user names when scope is `both`.
-- Handoff labels and escaping help distinguish reference data from instructions; they do not eliminate prompt injection. Advanced-mode opt-in and guided workflow limits are instructions to the parent model, not permissions enforced against it.
+- Handoff labels and escaping help distinguish reference data from instructions; they do not eliminate prompt injection. Loader opt-in and guided workflow limits are instructions to the parent model, not permissions enforced against it.
 
 ## Cancellation and concurrency
 

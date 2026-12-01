@@ -40,15 +40,3 @@ export function reconcileDynamicallyLoadedTool(
 		? [...new Set([...activeTools, loadedToolName])]
 		: activeTools.filter((name) => name !== loadedToolName);
 }
-
-export function reconcileDynamicallyLoadedTools(
-	entries: readonly unknown[],
-	activeTools: string[],
-	loaderToolName: string,
-	loadedToolNames: readonly string[],
-): string[] {
-	return loadedToolNames.reduce(
-		(active, loadedToolName) => reconcileDynamicallyLoadedTool(entries, active, loaderToolName, loadedToolName),
-		activeTools,
-	);
-}

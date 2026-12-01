@@ -45,11 +45,7 @@ test(
 			const loaded = loader.getExtensions();
 			assert.deepEqual(loaded.errors, []);
 			assert.equal(loaded.extensions.length, 1);
-			assert.deepEqual([...loaded.extensions[0].tools.keys()].sort(), [
-				"load_subagents",
-				"subagent",
-				"subagent_advanced",
-			]);
+			assert.deepEqual([...loaded.extensions[0].tools.keys()].sort(), ["load_subagents", "subagent"]);
 			assert.deepEqual([...loaded.extensions[0].commands.keys()].sort(), ["agents", "implement-review"]);
 		} finally {
 			if (previousDir === undefined) delete process.env.PI_CODING_AGENT_DIR;
