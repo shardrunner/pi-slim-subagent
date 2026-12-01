@@ -1,9 +1,9 @@
 /**
  * Subagent tool - Delegate tasks to child agent sessions running on a chosen model.
  *
- * Only load_subagents is active at startup. It enables the subagent tool, which runs one task or a
- * parallel batch. Each dispatch starts a fresh in-process SDK session and returns a subagent id;
- * passing that id as `resume` prompts the same session again while it is still held in memory.
+ * The subagent tool runs one task or a parallel batch. Each dispatch starts a fresh in-process SDK
+ * session and returns a subagent id; passing that id as `resume` prompts the same session again while
+ * it is still held in memory.
  */
 
 import { randomBytes } from "node:crypto";
@@ -29,18 +29,14 @@ import {
 	aggregateNestedUsage,
 	boundFinalHandoff,
 	boundText,
-	DEFAULT_TIMEOUT_SECONDS,
 	FINAL_HANDOFF_MAX_BYTES,
-	STALL_TIMEOUT_SECONDS,
 	validateChildCwd,
 } from "./sdk-runner-core.ts";
 import { ActiveRunRegistry, type RunSnapshot } from "./run-registry.ts";
 import { ResumableSessions } from "./resumable-sessions.ts";
-import { reconcileDynamicallyLoadedTool } from "./tool-activation.ts";
 import { formatDuration, ThreadView } from "./thread-view.ts";
 
 const SUBAGENT_TOOL_NAME = "subagent";
-const SUBAGENT_LOADER_TOOL_NAME = "load_subagents";
 const DETAILS_TEXT_MAX_BYTES = 2 * 1024;
 const DETAILS_TEXT_MAX_LINES = 80;
 const DETAILS_TOOL_CALL_LIMIT = 32;
@@ -144,14 +140,11 @@ const SubagentParams = Type.Object({
 					description: 'Name identifying one enabled model, such as "opus". Default: your own model.',
 				}),
 			),
-			resume: Type.Optional(
-				Type.String({ description: "Subagent id from an earlier result: continue that subagent. Replaces model." }),
-			),
+			resume: Type.Optional(Type.String()),
 			thinkingLevel: Type.Optional(
 				Type.Unsafe<ThinkingLevel>({
 					type: "string",
 					enum: ["off", "minimal", "low", "medium", "high", "xhigh", "max"],
-					description: "Reasoning level. Default: the model's level in pi settings.",
 				}),
 			),
 		}),
@@ -266,38 +259,6 @@ export default function (pi: ExtensionAPI, sdkServices = createLazySdkRunnerServ
 		sessions.shutdown();
 	});
 
-	const reconcileDispatchTools = (ctx: ExtensionContext): void => {
-		const active = pi.getActiveTools();
-		const reconciled = reconcileDynamicallyLoadedTool(
-			ctx.sessionManager.getBranch(),
-			active,
-			SUBAGENT_LOADER_TOOL_NAME,
-			SUBAGENT_TOOL_NAME,
-		);
-		if (reconciled !== active) pi.setActiveTools(reconciled);
-	};
-
-	pi.on("session_start", (_event, ctx) => reconcileDispatchTools(ctx));
-
-	// Navigating before the loader call must hide the dispatch tool again.
-	pi.on("session_tree", (_event, ctx) => reconcileDispatchTools(ctx));
-
-	pi.registerTool({
-		name: SUBAGENT_LOADER_TOOL_NAME,
-		exposure: "model-only",
-		label: "Load Subagents",
-		description: "Enable the subagent tool. Call before delegating work to subagents.",
-		parameters: Type.Object({}),
-		async execute() {
-			const active = pi.getActiveTools();
-			if (!active.includes(SUBAGENT_TOOL_NAME)) pi.setActiveTools([...active, SUBAGENT_TOOL_NAME]);
-			return {
-				content: [{ type: "text", text: `Enabled ${SUBAGENT_TOOL_NAME}.` }],
-				details: { added: [SUBAGENT_TOOL_NAME] },
-			};
-		},
-	});
-
 	/** Cover the main thread with one subagent's live thread until the operator leaves it. */
 	const openThread = (ctx: ExtensionContext, runId: string): Promise<void> =>
 		ctx.ui.custom<void>(
@@ -378,7 +339,6 @@ export default function (pi: ExtensionAPI, sdkServices = createLazySdkRunnerServ
 			"Give each a narrow task with clear instructions; do not run expensive operations such as builds in parallel.",
 			"Each result carries a subagent id; pass it as resume with a new task to continue that subagent with its context, within an hour of its last use.",
 			`For that hour its full transcript is at ${transcriptDir}/<subagent id>.jsonl; search it for details the result left out.`,
-			`A subagent is interrupted after ${DEFAULT_TIMEOUT_SECONDS / 60} minutes, or ${STALL_TIMEOUT_SECONDS / 60} without activity, and returns a status report.`,
 			"Omit optional parameters to use their defaults.",
 		].join(" "),
 		parameters: SubagentParams,

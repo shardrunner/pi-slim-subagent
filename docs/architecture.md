@@ -4,7 +4,7 @@
 
 ```text
 Pi parent session
-  └─ load_subagents → subagent tool
+  └─ subagent tool
             │
             ▼
      validate request, resolve models; check out resumed sessions

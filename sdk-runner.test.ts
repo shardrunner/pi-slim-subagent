@@ -15,7 +15,6 @@ import {
 } from "./sdk-orchestration-core.ts";
 import type { ChildModel } from "./models.ts";
 import { isForbiddenPiJsonModeArgv } from "./sdk-smoke.ts";
-import { reconcileDynamicallyLoadedTool, wasToolDynamicallyLoaded } from "./tool-activation.ts";
 import {
 	aggregateNestedUsage,
 	boundText,
@@ -208,64 +207,6 @@ test("shares the empty usage initializer for new result boundaries", () => {
 		contextTokens: 0,
 		turns: 0,
 	});
-});
-
-test("restores dynamically loaded tools while preserving explicit active-tool selections", () => {
-	const marker = [
-		{
-			type: "message",
-			message: { role: "toolResult", details: { added: ["subagent"] } },
-		},
-	];
-	assert.equal(wasToolDynamicallyLoaded([], "subagent"), false);
-	assert.equal(
-		wasToolDynamicallyLoaded(
-			[
-				{ type: "active_tools_change", activeToolNames: ["read", "subagent"] },
-				{
-					type: "message",
-					message: { role: "toolResult", details: { added: ["subagent"] } },
-				},
-			],
-			"subagent",
-		),
-		true,
-	);
-	assert.equal(
-		wasToolDynamicallyLoaded(
-			[
-				{
-					type: "message",
-					message: { role: "toolResult", details: { added: ["another_tool"] } },
-				},
-			],
-			"subagent",
-		),
-		false,
-	);
-	assert.equal(wasToolDynamicallyLoaded(marker, "subagent"), true);
-	assert.equal(wasToolDynamicallyLoaded(marker, "another_tool"), false);
-	assert.equal(
-		wasToolDynamicallyLoaded(
-			[{ type: "message", message: { role: "toolResult", details: { added: "subagent" } } }],
-			"subagent",
-		),
-		false,
-	);
-	assert.deepEqual(reconcileDynamicallyLoadedTool([], ["read", "subagent"], "load_subagents", "subagent"), [
-		"read",
-		"subagent",
-	]);
-	assert.deepEqual(reconcileDynamicallyLoadedTool(marker, ["read"], "load_subagents", "subagent"), ["read"]);
-	assert.deepEqual(
-		reconcileDynamicallyLoadedTool([], ["read", "load_subagents", "subagent"], "load_subagents", "subagent"),
-		["read", "load_subagents"],
-	);
-	assert.deepEqual(reconcileDynamicallyLoadedTool(marker, ["read", "load_subagents"], "load_subagents", "subagent"), [
-		"read",
-		"load_subagents",
-		"subagent",
-	]);
 });
 
 test("rolls back the parent listener when deadline timer setup throws", () => {

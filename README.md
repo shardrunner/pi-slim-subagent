@@ -19,8 +19,6 @@ sandbox.
 
 ## Features
 
-- **Loaded on demand:** at startup the model only sees a small `load_subagents` tool.
-  The `subagent` tool is loaded when it is first needed.
 - **No agent files:** a subagent is a model name plus a task. Without a model it runs on
   the main session's current model.
 - **Single and parallel runs**, with at most 4 subagents running at once across the
@@ -59,17 +57,13 @@ Run two sonnet subagents in parallel: one inspect authentication, one inspect se
 
 | Entry point                            | Purpose                                                                     |
 | -------------------------------------- | --------------------------------------------------------------------------- |
-| `load_subagents` tool                  | The only tool loaded at startup; turns on the `subagent` tool when needed   |
 | `subagent` tool                        | Run one subagent or a parallel batch on a chosen model, or resume one by id |
 | `/agents [run-id-prefix]`              | Open a running subagent's thread to watch, steer or cancel it               |
 | `/agents cancel <run-id>`              | Cancel one running subagent; the rest of its batch keeps running            |
 | `/agents interrupt <run-id> <message>` | Abort a subagent's current turn and send it the message instead             |
 
-When a session is resumed, the `subagent` tool comes back only if the
-branch history shows it was loaded before. If compaction dropped that record, the model
-calls `load_subagents` again. Both tools can only be called directly by the model, not
-from codemode scripts or `ctx.executeTool()`. Loading on demand is **guidance for the
-model, not a permission**.
+The `subagent` tool can only be called directly by the model, not from codemode scripts
+or `ctx.executeTool()`.
 
 ### Watching and steering a running subagent
 

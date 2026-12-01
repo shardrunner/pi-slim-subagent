@@ -131,16 +131,11 @@ test(
 		const events = new Map<string, (...args: any[]) => any>();
 		const tools = new Map<string, ToolDefinition<any>>();
 		const commands = new Map<string, { handler: (args: string, ctx: any) => Promise<void> }>();
-		let active: string[] = ["read", "subagent", "load_subagents"];
 		const pi = {
 			on: (name: string, handler: (...args: any[]) => any) => events.set(name, handler),
 			registerTool: (tool: ToolDefinition<any>) => tools.set(tool.name, tool),
 			registerCommand: (name: string, command: { handler: (args: string, ctx: any) => Promise<void> }) =>
 				commands.set(name, command),
-			getActiveTools: () => active,
-			setActiveTools: (names: string[]) => {
-				active = names;
-			},
 		} as unknown as ExtensionAPI;
 		try {
 			writeFileSync(join(root, "settings.json"), JSON.stringify({ defaultTools: ["codemode"] }));
@@ -171,35 +166,11 @@ test(
 			} as unknown as ExtensionToolContext;
 			const limits: { timeoutSeconds?: number; stallSeconds?: number } = {};
 			register(pi, async () => ({ modelRuntime }), limits);
-			for (const name of ["load_subagents", "subagent"]) {
-				assert.equal(tools.get(name)!.exposure, "model-only");
-			}
+			assert.equal(tools.get("subagent")!.exposure, "model-only");
+			assert.deepEqual([...tools.keys()], ["subagent"]);
 			assert.equal(events.has("tool_result"), false);
-			await events.get("session_start")!({}, ctx);
-			assert.deepEqual(active, ["read", "load_subagents"]);
 			const invoke = async (name: string, args: Record<string, unknown>) =>
 				tools.get(name)!.execute("call", args, undefined, undefined, ctx);
-			const loaded = await invoke("load_subagents", {});
-			assert.deepEqual(active, ["read", "load_subagents", "subagent"]);
-			assert.deepEqual(loaded.content, [{ type: "text", text: "Enabled subagent." }]);
-			assert.deepEqual((loaded.details as any).added, ["subagent"]);
-			const alreadyLoaded = await invoke("load_subagents", {});
-			assert.deepEqual(alreadyLoaded, loaded);
-			assert.deepEqual(active, ["read", "load_subagents", "subagent"]);
-			// Tree navigation before the loader call hides the dispatch tool again.
-			await events.get("session_tree")!({ type: "session_tree", newLeafId: null, oldLeafId: null }, ctx);
-			assert.deepEqual(active, ["read", "load_subagents"]);
-			parent.appendMessage({
-				role: "toolResult",
-				toolCallId: "load",
-				toolName: "load_subagents",
-				content: [{ type: "text", text: "Enabled subagent." }],
-				details: { added: ["subagent"] },
-				isError: false,
-				timestamp: Date.now(),
-			});
-			await events.get("session_tree")!({ type: "session_tree", newLeafId: null, oldLeafId: null }, ctx);
-			assert.deepEqual(active, ["read", "load_subagents", "subagent"]);
 			const theme = { fg: (_color: string, text: string) => text, bold: (text: string) => text } as Theme;
 			assert.doesNotThrow(() => tools.get("subagent")!.renderCall!({}, theme, {} as never).render(80));
 			const schema = tools.get("subagent")!.parameters as { properties: Record<string, unknown> };
@@ -409,7 +380,6 @@ test(
 			await events.get("session_shutdown")!({}, ctx);
 			assert.equal(existsSync(transcriptDir), false);
 			register(pi, async () => ({ modelRuntime }));
-			await events.get("session_start")!({ reason: "reload" }, ctx);
 			await assert.rejects(
 				invoke("subagent", { tasks: [{ resume: id, task: "What was the codeword?" }] }),
 				/Unknown subagent id/,
@@ -475,7 +445,7 @@ test(
 			});
 			const faux = fauxProvider({ provider: "exposure-test", tokensPerSecond: Infinity });
 			modelRuntime.registerNativeProvider(faux.provider);
-			const names = ["load_subagents", "subagent"];
+			const names = ["subagent"];
 			const settingsManager = SettingsManager.inMemory({ defaultTools: ["codemode"], compaction: { enabled: false } });
 			const loader = new DefaultResourceLoader({
 				cwd: root,
@@ -523,12 +493,6 @@ test(
 				const call = (name: string, args = {}) =>
 					fauxAssistantMessage([{ type: "toolCall", id: name, name, arguments: args }]);
 				faux.setResponses([
-					(context) => {
-						const declared = getCurrentTools(context.messages).map((tool) => tool.name);
-						assert.ok(declared.includes("load_subagents"));
-						assert.ok(!declared.includes("subagent"));
-						return call("load_subagents");
-					},
 					(context) => {
 						const declared = getCurrentTools(context.messages).map((tool) => tool.name);
 						for (const name of names) assert.ok(declared.includes(name), name);
