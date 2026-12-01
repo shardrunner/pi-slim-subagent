@@ -439,8 +439,8 @@ async function runSingle(
 ): Promise<SingleResult> {
 	return releaseSession(
 		await runSingleAgent(
-			{ defaultCwd: requestCwd, sdkServices: services, signal },
-			{ model: await resolveSmokeModel(options, services), task, cwd: requestCwd, timeoutSeconds },
+			{ cwd: requestCwd, sdkServices: services, signal },
+			{ model: await resolveSmokeModel(options, services), task, timeoutSeconds },
 		),
 	);
 }
@@ -503,7 +503,7 @@ export async function runParallelHi(options: SmokeOptions = {}): Promise<SmokeRe
 				{ model, task: "hi" },
 			],
 			topLevelTimeoutSeconds: options.timeoutSeconds ?? DEFAULT_SMOKE_TIMEOUT_SECONDS,
-			defaultCwd: smokeCwd(options),
+			cwd: smokeCwd(options),
 			sdkServices: runtime.services,
 		});
 		return results.map(releaseSession);

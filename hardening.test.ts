@@ -28,7 +28,7 @@ test("line and byte bounds hold even for very small budgets", () => {
 test("active parallel updates never advertise a successful completion", async () => {
 	let sawUpdate = false;
 	await runParallel({
-		defaultCwd: tmpdir(),
+		cwd: tmpdir(),
 		sdkServices: { modelRuntime: {} as import("@earendil-works/pi-coding-agent").ModelRuntime },
 		tasks: [{ model, task: "test" }],
 		runTask: async (_request, _services, update) => {

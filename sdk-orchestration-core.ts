@@ -65,10 +65,9 @@ export type SdkTaskRunner = (
 export interface SingleAgentRunRequest {
 	model: ChildModel;
 	task: string;
-	cwd?: string;
 	thinkingLevel?: ThinkingLevel;
 	timeoutSeconds?: number;
-	/** Internal only: a live child session to prompt again; `model` and `cwd` are the ones it started with. */
+	/** Internal only: a live child session to prompt again; `model` is the one it started with. */
 	session?: SessionLike;
 }
 
@@ -85,7 +84,8 @@ export interface SubagentRunRegistry {
 }
 
 export interface OrchestrationContext {
-	defaultCwd: string;
+	/** Working directory of every child: the parent's. */
+	cwd: string;
 	sdkServices: SdkServicesSource;
 	signal?: AbortSignal;
 	runTask?: SdkTaskRunner;
@@ -192,7 +192,8 @@ function adaptSdkResult(
 	task: string,
 	timeoutSeconds: number,
 	result: SdkTaskResult,
-	kept?: { cwd: string; resumed?: SessionLike },
+	/** Set for a finished run, whose session is handed back for resuming. */
+	kept?: { resumed?: SessionLike },
 ): SingleResult {
 	// Nothing disposes a resumed session, so it is handed back even when the runner returned early.
 	const session = result.session ?? kept?.resumed;
@@ -218,7 +219,7 @@ function adaptSdkResult(
 		streamingText: result.streamingText,
 		fullOutput: result.fullOutput,
 		progress: result.progress,
-		...(session === undefined || kept === undefined ? {} : { resumable: { model, cwd: kept.cwd, session } }),
+		...(session === undefined || kept === undefined ? {} : { resumable: { model, session } }),
 	};
 }
 
@@ -246,7 +247,7 @@ export async function runSingleAgent(
 	try {
 		release = await (context.scheduler ?? sharedScheduler).acquire(context.signal);
 		if (context.signal?.aborted) throw new Error("Subagent was aborted while queued");
-		const cwd = request.cwd ?? context.defaultCwd;
+		const cwd = context.cwd;
 		// A resumed session keeps the level it started with; the runner reports the live level once known.
 		const thinkingLevel = request.session === undefined ? request.thinkingLevel : undefined;
 		const activeRun = context.runRegistry?.start({
@@ -282,7 +283,7 @@ export async function runSingleAgent(
 				: await runSdkTask(taskRequest, context.sdkServices, onTaskUpdate);
 			settlement = result.settlement;
 			if (settlement) release.quarantine();
-			return adaptSdkResult(model, request.task, timeoutSeconds, result, { cwd, resumed: request.session });
+			return adaptSdkResult(model, request.task, timeoutSeconds, result, { resumed: request.session });
 		} finally {
 			if (settlement) {
 				void settlement
@@ -294,7 +295,7 @@ export async function runSingleAgent(
 		const failed = failedSingleResult(currentResult, error);
 		// Nothing here disposes a session, so a resumed one is still intact.
 		if (request.session !== undefined) {
-			failed.resumable = { model, cwd: request.cwd ?? context.defaultCwd, session: request.session };
+			failed.resumable = { model, session: request.session };
 		}
 		if (context.signal?.aborted) {
 			failed.state = "cancelled";
@@ -362,7 +363,6 @@ export async function runParallel(options: ParallelRunOptions): Promise<SingleRe
 			{
 				model: item.model,
 				task: item.task,
-				cwd: item.cwd,
 				session: item.session,
 				thinkingLevel: selectThinkingLevel(item.thinkingLevel, topLevelThinkingLevel),
 				timeoutSeconds: allResults[index].timeoutSeconds,

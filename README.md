@@ -90,7 +90,8 @@ Every result carries a subagent id: a single dispatch ends with `[Subagent id: 3
 }
 ```
 
-- A resumed subagent keeps its model, working directory and thinking level; passing `model`, `cwd` or `thinkingLevel` with `resume` is rejected.
+- A resumed subagent keeps its model and thinking level; passing `model` or `thinkingLevel` with `resume` is rejected.
+- Every subagent runs in the parent's working directory. To have one work elsewhere, such as a git worktree, name the path in the task.
 - Child sessions live only in memory. An id stops working one hour after the subagent's last use, and after `/reload`, `/new`, `/resume`, `/fork` or a Pi restart.
 - A subagent that failed, timed out or was aborted can still be resumed, for example to ask what it had found. One that is still running, or still stopping after a timeout or abort, reports "still running" until it settles.
 - In a parallel batch, a top-level `thinkingLevel` applies only to new subagents.
@@ -157,7 +158,7 @@ Do not commit your agent directory, credentials, runtime snapshots, or session t
 | Unknown model / matches several models     | Name a model listed under `enabledModels` in Pi settings; use `provider/id` when a short name is ambiguous.                                                               |
 | Model unavailable / authentication failure | Use a model configured and authenticated in Pi settings or `models.json`. Parent extension-only providers and runtime-only credentials are not inherited.                 |
 | Custom tool unavailable                    | Children deliberately expose built-in tools only.                                                                                                                         |
-| Project trust / cwd rejection              | Trust the project through Pi; use its cwd or a permitted child directory rather than bypassing the check.                                                                 |
+| Project trust rejection                    | Children load project settings and context files, so a project with `.pi` resources must be trusted through Pi.                                                           |
 | Capacity quarantined after a timeout       | Unsettled work still owns all slots, so waiting tasks fail rather than hang. Inspect `/agents`; do not reload to bypass active work. See cancellation and recovery above. |
 | Service initialization keeps failing       | Initialization is shared and cached, including failure. Correct configuration, then reload once old work is confirmed stopped.                                            |
 

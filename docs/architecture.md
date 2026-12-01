@@ -7,7 +7,7 @@ Pi parent session
   └─ load_subagents → subagent tool
             │
             ▼
-     validate request, resolve models and cwd; check out resumed sessions
+     validate request, resolve models; check out resumed sessions
             │
             ▼
      FIFO admission control (4 shared slots)

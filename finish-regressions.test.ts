@@ -25,7 +25,7 @@ test("a batch returns failures instead of waiting behind quarantined capacity", 
 	const watchdog = setTimeout(() => controller.abort(), 1000);
 	try {
 		const results = await runParallel({
-			defaultCwd: "/tmp",
+			cwd: "/tmp",
 			scheduler,
 			signal: controller.signal,
 			sdkServices: { modelRuntime: {} as ModelRuntime },

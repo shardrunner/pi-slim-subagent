@@ -26,7 +26,6 @@ import {
 	createEmptyUsage,
 	createSdkTaskCancellation,
 	disableSkills,
-	isPathInside,
 	normalizeDispatchTimeoutSeconds,
 	normalizeTimeoutSeconds,
 	sanitizeAssistantMessage,
@@ -52,49 +51,23 @@ test("prefers current streaming text without duplicating finalized output", () =
 	assert.equal(preferCurrentStreamingText("final output", undefined), "final output");
 });
 
-test("recognizes path ancestry without textual-prefix collisions", () => {
-	assert.equal(isPathInside("/root/superpowers/skills/a/SKILL.md", "/root/superpowers"), true);
-	assert.equal(isPathInside("/root/superpowers-copy/skills/a/SKILL.md", "/root/superpowers"), false);
-});
-
 test("validates child cwd before protected project resources can load", () => {
 	const root = mkdtempSync(path.join(os.tmpdir(), "pi-subagent-cwd-"));
 	try {
 		const parent = path.join(root, "parent");
 		const trustedChild = path.join(parent, "child");
 		const plainExternal = path.join(root, "plain-external");
-		const protectedExternal = path.join(root, "protected-external");
 		mkdirSync(path.join(trustedChild, ".pi"), { recursive: true });
 		writeFileSync(path.join(trustedChild, ".pi", "settings.json"), "{}", "utf8");
 		mkdirSync(plainExternal, { recursive: true });
-		mkdirSync(path.join(protectedExternal, ".pi", "skills"), { recursive: true });
 
-		assert.equal(
-			validateChildCwd({ requestedCwd: "child", defaultCwd: parent, projectTrusted: true }),
-			realpathSync.native(trustedChild),
-		);
-		assert.throws(
-			() => validateChildCwd({ requestedCwd: "child", defaultCwd: parent, projectTrusted: false }),
-			/protected project resources.*not trusted/i,
-		);
-		assert.equal(
-			validateChildCwd({ requestedCwd: plainExternal, defaultCwd: parent, projectTrusted: false }),
-			realpathSync.native(plainExternal),
-		);
-		assert.throws(
-			() => validateChildCwd({ requestedCwd: protectedExternal, defaultCwd: parent, projectTrusted: true }),
-			/outside the trusted cwd/i,
-		);
-		assert.throws(
-			() => validateChildCwd({ requestedCwd: path.join(root, "missing"), defaultCwd: parent, projectTrusted: true }),
-			/does not exist/i,
-		);
+		assert.equal(validateChildCwd(trustedChild, true), realpathSync.native(trustedChild));
+		assert.throws(() => validateChildCwd(trustedChild, false), /protected project resources.*not trusted/i);
+		assert.equal(validateChildCwd(plainExternal, false), realpathSync.native(plainExternal));
+		assert.throws(() => validateChildCwd(path.join(root, "missing"), true), /does not exist/i);
 		const file = path.join(root, "file");
 		writeFileSync(file, "not a directory", "utf8");
-		assert.throws(
-			() => validateChildCwd({ requestedCwd: file, defaultCwd: parent, projectTrusted: true }),
-			/not a directory/i,
-		);
+		assert.throws(() => validateChildCwd(file, true), /not a directory/i);
 	} finally {
 		rmSync(root, { recursive: true, force: true });
 	}
@@ -1132,7 +1105,7 @@ test("returns promptly when lazy service initialization never settles and the pa
 	let factoryCalls = 0;
 	const running = runSingleAgent(
 		{
-			defaultCwd: "/parent",
+			cwd: "/parent",
 			sdkServices: () => {
 				factoryCalls++;
 				return neverSettles;
@@ -1159,7 +1132,7 @@ test("returns promptly with timeout classification when lazy service initializat
 	let factoryCalls = 0;
 	const running = runSingleAgent(
 		{
-			defaultCwd: "/parent",
+			cwd: "/parent",
 			sdkServices: () => {
 				factoryCalls++;
 				return neverSettles;
@@ -1185,7 +1158,7 @@ test("classifies an already-aborted dispatch before a rejecting shared service",
 	const initialization = deferred<SdkRunnerServices>();
 	const running = runSingleAgent(
 		{
-			defaultCwd: "/parent",
+			cwd: "/parent",
 			sdkServices: initialization.promise,
 			signal: controller.signal,
 		},
@@ -1211,7 +1184,7 @@ test("shares one pending lazy service initialization across timed-out first call
 		return initialization.promise;
 	});
 	const context = {
-		defaultCwd: "/parent",
+		cwd: "/parent",
 		sdkServices: getServices,
 	};
 	const first = runSingleAgent(context, { model: childModel("luna"), task: "first", timeoutSeconds: 0.01 });
@@ -1599,7 +1572,7 @@ test("starts and finishes run tracking around every dispatch", async () => {
 	let observedRequest: SdkTaskRequest | undefined;
 	const result = await runSingleAgent(
 		{
-			defaultCwd: "/tmp",
+			cwd: "/tmp",
 			sdkServices: {} as SdkRunnerServices,
 			runRegistry: {
 				start(input) {
@@ -1617,7 +1590,7 @@ test("starts and finishes run tracking around every dispatch", async () => {
 				throw new Error("provider failed");
 			},
 		},
-		{ model: childModel("luna"), task: "inspect", cwd: "/tmp", thinkingLevel: "xhigh", timeoutSeconds: 33 },
+		{ model: childModel("luna"), task: "inspect", thinkingLevel: "xhigh", timeoutSeconds: 33 },
 	);
 
 	assert.deepEqual(lifecycle, ["start:test/luna:33:xhigh", "finish"]);
@@ -1707,7 +1680,7 @@ test("orchestration returns each child session and prompts a given one again", a
 	const session = new FakeSession();
 	const requests: SdkTaskRequest[] = [];
 	const context = {
-		defaultCwd: "/parent",
+		cwd: "/parent",
 		sdkServices: {} as SdkRunnerServices,
 		runTask: async (taskRequest: SdkTaskRequest) => {
 			requests.push(taskRequest);
@@ -1715,13 +1688,13 @@ test("orchestration returns each child session and prompts a given one again", a
 		},
 	};
 
-	const first = await runSingleAgent(context, { model: childModel("luna"), task: "first", cwd: "/work" });
-	assert.deepEqual(first.resumable, { model: childModel("luna"), cwd: "/work", session });
+	const first = await runSingleAgent(context, { model: childModel("luna"), task: "first" });
+	assert.deepEqual(first.resumable, { model: childModel("luna"), session });
 	assert.equal(first.requestedModel, "test/luna");
 
 	const resumed = await runSingleAgent(context, { ...first.resumable!, task: "second" });
 	assert.equal(requests[1].session, session);
-	assert.equal(requests[1].cwd, "/work");
+	assert.equal(requests[1].cwd, "/parent");
 	assert.deepEqual(requests[1].model, childModel("luna"));
 	assert.deepEqual(resumed.resumable, first.resumable);
 	assert.equal(resumed.state, "succeeded");
@@ -1729,10 +1702,10 @@ test("orchestration returns each child session and prompts a given one again", a
 
 test("orchestration hands back a resumed session when the runner returns none", async () => {
 	const session = new FakeSession();
-	const resume = { model: childModel("luna"), cwd: "/work", session };
+	const resume = { model: childModel("luna"), session };
 	const run = (runTask: () => Promise<SdkTaskResult>, signal?: AbortSignal) =>
 		runSingleAgent(
-			{ defaultCwd: "/parent", sdkServices: {} as SdkRunnerServices, signal, runTask },
+			{ cwd: "/parent", sdkServices: {} as SdkRunnerServices, signal, runTask },
 			{ ...resume, task: "second" },
 		);
 
@@ -1762,7 +1735,7 @@ test("carries injected tool progress through SingleResult details without changi
 	const updates: SingleResult[] = [];
 	const result = await runSingleAgent(
 		{
-			defaultCwd: "/parent",
+			cwd: "/parent",
 			sdkServices: {} as SdkRunnerServices,
 			runTask: async (_request, _services, onUpdate) => {
 				const update = sdkResult("final answer", { progress });
@@ -1798,7 +1771,7 @@ test("disables all child skills while retaining discovery diagnostics", () => {
 test("adapts a rejected shared service into an explicit single failure", async () => {
 	const result = await runSingleAgent(
 		{
-			defaultCwd: "/parent",
+			cwd: "/parent",
 			sdkServices: Promise.reject(new Error("shared service rejected")),
 		},
 		{ model: childModel("luna"), task: "single" },
@@ -1816,7 +1789,7 @@ test("constructs lazy orchestration without initializing services and adapts fir
 		throw new Error("lazy service rejected");
 	});
 	const context = {
-		defaultCwd: "/parent",
+		cwd: "/parent",
 		sdkServices: getServices,
 	};
 
@@ -1841,7 +1814,7 @@ test("shares concurrent first-dispatch service initialization", async () => {
 		return initialization.promise;
 	});
 	const context = {
-		defaultCwd: "/parent",
+		cwd: "/parent",
 		sdkServices: getServices,
 	};
 	const first = runSingleAgent(context, { model: childModel("luna"), task: "first" });
@@ -1866,7 +1839,7 @@ test("shares concurrent first-dispatch service initialization", async () => {
 test("adapts a throwing runner into an explicit single failure", async () => {
 	const result = await runSingleAgent(
 		{
-			defaultCwd: "/parent",
+			cwd: "/parent",
 			sdkServices: {} as SdkRunnerServices,
 			runTask: async () => {
 				throw new Error("runner exploded");
@@ -1884,7 +1857,7 @@ test("adapts a rejected shared service for every parallel result in stable order
 	const tasks = ["first", "second", "third"].map((task, index) => ({ model: childModel(`agent-${index}`), task }));
 	const results = await runParallel({
 		tasks,
-		defaultCwd: "/parent",
+		cwd: "/parent",
 		sdkServices: Promise.reject(new Error("parallel services rejected")),
 	});
 
@@ -1903,7 +1876,7 @@ test("adapts a throwing runner for every parallel result in stable order", async
 	const tasks = ["first", "second", "third"].map((task, index) => ({ model: childModel(`agent-${index}`), task }));
 	const results = await runParallel({
 		tasks,
-		defaultCwd: "/parent",
+		cwd: "/parent",
 		sdkServices: {} as SdkRunnerServices,
 		runTask: async (request) => {
 			throw new Error(`runner failed: ${request.task}`);
@@ -1921,11 +1894,10 @@ test("adapts a throwing runner for every parallel result in stable order", async
 	assert.ok(results.every((result) => result.exitCode === 1 && result.stopReason === "error"));
 });
 
-test("parallel keeps stable order, propagates cwd and timeout, and caps concurrency at four", async () => {
+test("parallel keeps stable order, propagates timeout, and caps concurrency at four", async () => {
 	const tasks = Array.from({ length: 8 }, (_, index) => ({
 		model: childModel(`agent-${index}`),
 		task: `task-${index}`,
-		cwd: `/cwd/${index}`,
 		...(index === 3 ? { timeoutSeconds: 4, thinkingLevel: "low" as const } : {}),
 	}));
 	const calls: SdkTaskRequest[] = [];
@@ -1935,7 +1907,7 @@ test("parallel keeps stable order, propagates cwd and timeout, and caps concurre
 		tasks,
 		topLevelTimeoutSeconds: 30,
 		topLevelThinkingLevel: "xhigh",
-		defaultCwd: "/parent",
+		cwd: "/parent",
 		sdkServices: {} as SdkRunnerServices,
 		runTask: async (request) => {
 			calls.push(request);
@@ -1954,7 +1926,7 @@ test("parallel keeps stable order, propagates cwd and timeout, and caps concurre
 	);
 	const callByTask = new Map(calls.map((call) => [call.task, call]));
 	for (const task of tasks) {
-		assert.equal(callByTask.get(task.task)?.cwd, task.cwd);
+		assert.equal(callByTask.get(task.task)?.cwd, "/parent");
 		assert.equal(callByTask.get(task.task)?.timeoutSeconds, task.timeoutSeconds ?? 30);
 		assert.equal(callByTask.get(task.task)?.thinkingLevel, task.thinkingLevel ?? "xhigh");
 	}
@@ -1970,7 +1942,7 @@ test("parallel awaits active runner cleanup after parent cancellation", async ()
 	const running = runParallel({
 		tasks: Array.from({ length: 4 }, (_, index) => ({ model: childModel(`agent-${index}`), task: `task-${index}` })),
 		topLevelTimeoutSeconds: 1200,
-		defaultCwd: "/parent",
+		cwd: "/parent",
 		signal: controller.signal,
 		sdkServices: {} as SdkRunnerServices,
 		runTask: async (request) => {

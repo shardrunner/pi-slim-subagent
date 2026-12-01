@@ -21,7 +21,7 @@ test("shared scheduler caps concurrent single calls and parallel batches togethe
 	let active = 0,
 		maximum = 0;
 	const context: OrchestrationContext = {
-		defaultCwd: tmpdir(),
+		cwd: tmpdir(),
 		scheduler: new RunScheduler(2),
 		sdkServices: { modelRuntime: {} as ModelRuntime },
 		runTask: async () => {
@@ -64,7 +64,7 @@ test("timed-out work retains its slot and registry until actual settlement", asy
 	let finished = 0;
 	const scheduler = new RunScheduler(1);
 	const context: OrchestrationContext = {
-		defaultCwd: tmpdir(),
+		cwd: tmpdir(),
 		scheduler,
 		sdkServices: { modelRuntime: {} as ModelRuntime },
 		runRegistry: {

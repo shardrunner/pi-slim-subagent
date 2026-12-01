@@ -202,7 +202,6 @@ export const TaskItem = Type.Object({
 	model: ModelParam,
 	task: Type.String({ description: "Task to delegate" }),
 	resume: ResumeParam,
-	cwd: Type.Optional(Type.String({ description: "Working directory for the child SDK session" })),
 	thinkingLevel: ThinkingLevelParam,
 	timeoutSeconds: TimeoutSeconds,
 });
@@ -216,20 +215,18 @@ export const SubagentParams = Type.Object({
 	),
 	thinkingLevel: ThinkingLevelParam,
 	timeoutSeconds: TimeoutSeconds,
-	cwd: Type.Optional(Type.String({ description: "Working directory for the child SDK session (single mode)" })),
 });
 
 interface DispatchItem {
 	model?: string;
 	task: string;
 	resume?: string;
-	cwd?: string;
 	thinkingLevel?: ParallelItemInput["thinkingLevel"];
 	timeoutSeconds?: number;
 }
 
-/** A validated dispatch: a new child with its resolved model and cwd, or a checked-out session to prompt again. */
-type PreparedItem = ParallelItemInput & { cwd: string; resumeId?: string };
+/** A validated dispatch: a new child with its resolved model, or a checked-out session to prompt again. */
+type PreparedItem = ParallelItemInput & { resumeId?: string };
 
 /** The model-visible text of one finished dispatch. The id follows the bounded text, so truncation cannot drop it. */
 function finalHandoffText(result: SingleResult): string {
@@ -255,20 +252,19 @@ export default function (pi: ExtensionAPI, sdkServices = createLazySdkRunnerServ
 		items: readonly DispatchItem[],
 		models: readonly ChildModel[],
 		currentModel: ChildModel | undefined,
-		validateCwd: (requestedCwd?: string) => string,
 	): PreparedItem[] => {
 		const fresh = items.map((item) => {
 			if (item.resume !== undefined) {
-				if (item.model !== undefined || item.cwd !== undefined || item.thinkingLevel !== undefined) {
+				if (item.model !== undefined || item.thinkingLevel !== undefined) {
 					throw new Error(
-						"A resumed subagent keeps its model, cwd and thinkingLevel; pass only resume, task and timeoutSeconds",
+						"A resumed subagent keeps its model and thinkingLevel; pass only resume, task and timeoutSeconds",
 					);
 				}
 				return undefined;
 			}
 			const model = item.model ? resolveChildModel(item.model, models) : currentModel;
 			if (model === undefined) throw new Error("The parent has no current model; provide model");
-			return { model, cwd: validateCwd(item.cwd) };
+			return { model };
 		});
 		const prepared: PreparedItem[] = [];
 		try {
@@ -279,8 +275,8 @@ export default function (pi: ExtensionAPI, sdkServices = createLazySdkRunnerServ
 				else prepared.push({ ...sessions.checkout(item.resume!), task, timeoutSeconds, resumeId: item.resume });
 			});
 		} catch (error: unknown) {
-			for (const { model, cwd, session, resumeId } of prepared) {
-				if (session !== undefined) sessions.put({ model, cwd, session }, resumeId);
+			for (const { model, session, resumeId } of prepared) {
+				if (session !== undefined) sessions.put({ model, session }, resumeId);
 			}
 			throw error;
 		}
@@ -404,19 +400,7 @@ export default function (pi: ExtensionAPI, sdkServices = createLazySdkRunnerServ
 		parameters: SubagentParams,
 
 		async execute(_toolCallId, params, signal, onUpdate, ctx) {
-			const projectTrusted = ctx.isProjectTrusted();
-			const defaultCwd = validateChildCwd({
-				defaultCwd: ctx.cwd,
-				projectTrusted,
-				configDirName: CONFIG_DIR_NAME,
-			});
-			const validateRequestedCwd = (requestedCwd?: string): string =>
-				validateChildCwd({
-					requestedCwd,
-					defaultCwd,
-					projectTrusted,
-					configDirName: CONFIG_DIR_NAME,
-				});
+			const cwd = validateChildCwd(ctx.cwd, ctx.isProjectTrusted(), CONFIG_DIR_NAME);
 
 			if ("chain" in params) throw new Error("Chain mode is no longer supported");
 			const hasTasks = (params.tasks?.length ?? 0) > 0;
@@ -435,7 +419,7 @@ export default function (pi: ExtensionAPI, sdkServices = createLazySdkRunnerServ
 					results: results.map(sanitize),
 					...(elapsedMs === undefined ? {} : { elapsedMs }),
 				});
-			const context = { defaultCwd, sdkServices, runRegistry, signal };
+			const context = { cwd, sdkServices, runRegistry, signal };
 			// Shown to the user only: the parent cannot act on a provider or model substitution.
 			const warnOnModelMismatch = (results: readonly SingleResult[]): void => {
 				if (!ctx.hasUI) return;
@@ -446,7 +430,7 @@ export default function (pi: ExtensionAPI, sdkServices = createLazySdkRunnerServ
 			const startedAt = performance.now();
 
 			if (params.tasks && params.tasks.length > 0) {
-				const tasks = prepare(params.tasks, enabledModels(ctx), ctx.model, validateRequestedCwd);
+				const tasks = prepare(params.tasks, enabledModels(ctx), ctx.model);
 				// Every child event redraws the whole batch, so sanitize each finished row only once.
 				const finishedRows = new WeakMap<SingleResult, SubagentResultDetails>();
 				const progressRow = (result: SingleResult): SubagentResultDetails => {
@@ -486,12 +470,7 @@ export default function (pi: ExtensionAPI, sdkServices = createLazySdkRunnerServ
 				};
 			}
 
-			const [single] = prepare(
-				[{ ...params, task: params.task! }],
-				enabledModels(ctx),
-				ctx.model,
-				validateRequestedCwd,
-			);
+			const [single] = prepare([{ ...params, task: params.task! }], enabledModels(ctx), ctx.model);
 			const result = await runSingleAgent(
 				context,
 				{ ...single, timeoutSeconds: selectTimeoutSeconds(undefined, single.timeoutSeconds) },

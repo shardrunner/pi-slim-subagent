@@ -189,7 +189,6 @@ test(
 			assert.doesNotThrow(() => tools.get("subagent")!.renderCall!({}, theme, {} as never).render(80));
 			const schema = tools.get("subagent")!.parameters as { properties: Record<string, unknown> };
 			assert.deepEqual(Object.keys(schema.properties).sort(), [
-				"cwd",
 				"model",
 				"resume",
 				"task",
@@ -261,7 +260,6 @@ test(
 
 			// A rejected call leaves the sessions it named resumable.
 			await assert.rejects(invoke("subagent", { resume: id, model: "faux", task: "x" }), /keeps its model/);
-			await assert.rejects(invoke("subagent", { resume: id, cwd: root, task: "x" }), /keeps its model, cwd/);
 			await assert.rejects(
 				invoke("subagent", {
 					tasks: [
@@ -292,7 +290,7 @@ test(
 				invoke("subagent", { resume: id, tasks: [{ model: "faux", task: "x" }] }),
 				/put resume on the task/,
 			);
-			await assert.rejects(invoke("subagent", { resume: id, cwd: "/nonexistent", task: "x" }), /keeps its model, cwd/);
+			await assert.rejects(invoke("subagent", { resume: id, thinkingLevel: "low", task: "x" }), /keeps its model/);
 			faux.setResponses([fauxAssistantMessage("walnut once more")]);
 			const afterRejections = await invoke("subagent", { resume: id, task: "And again?" });
 			assert.match(JSON.stringify(afterRejections.content), /walnut once more/);

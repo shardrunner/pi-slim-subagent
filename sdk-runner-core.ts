@@ -22,11 +22,6 @@ export interface TextBounds {
 	maxLines?: number;
 }
 
-export function isPathInside(candidate: string, root: string): boolean {
-	const relative = path.relative(root, candidate);
-	return relative === "" || (!relative.startsWith(`..${path.sep}`) && relative !== ".." && !path.isAbsolute(relative));
-}
-
 function canonicalDirectory(candidate: string, baseDir?: string): string {
 	const resolved = path.resolve(baseDir ?? process.cwd(), candidate);
 	let canonical: string;
@@ -87,22 +82,13 @@ export function hasProtectedProjectResources(cwd: string, configDirName: string 
 	return hasProtectedPiResources(cwd, configDirName) || hasProtectedProjectSkills(cwd);
 }
 
-export function validateChildCwd(options: {
-	requestedCwd?: string;
-	defaultCwd: string;
-	projectTrusted: boolean;
-	configDirName?: string;
-}): string {
-	const parentCwd = canonicalDirectory(options.defaultCwd);
-	const childCwd = canonicalDirectory(options.requestedCwd ?? parentCwd, parentCwd);
-	if (!hasProtectedProjectResources(childCwd, options.configDirName)) return childCwd;
-	if (!options.projectTrusted) {
+/** Every child runs in the parent's cwd; its project resources load only when the project is trusted. */
+export function validateChildCwd(cwd: string, projectTrusted: boolean, configDirName?: string): string {
+	const childCwd = canonicalDirectory(cwd);
+	if (!projectTrusted && hasProtectedProjectResources(childCwd, configDirName)) {
 		throw new Error(
 			`Child cwd contains protected project resources, but the current project is not trusted: ${childCwd}`,
 		);
-	}
-	if (!isPathInside(childCwd, parentCwd)) {
-		throw new Error(`Child cwd with protected project resources is outside the trusted cwd: ${childCwd}`);
 	}
 	return childCwd;
 }

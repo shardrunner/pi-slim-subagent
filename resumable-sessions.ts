@@ -6,7 +6,6 @@ export const RESUMABLE_SESSION_TTL_MS = 60 * 60 * 1000;
 
 export interface ResumableSession {
 	model: ChildModel;
-	cwd: string;
 	session: SessionLike;
 }
 

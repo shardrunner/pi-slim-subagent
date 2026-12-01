@@ -6,7 +6,6 @@ function entry(): ResumableSession & { disposed: number } {
 	const value = {
 		disposed: 0,
 		model: { provider: "test", id: "scout" },
-		cwd: "/work",
 		session: {
 			subscribe: () => () => undefined,
 			prompt: async () => undefined,
