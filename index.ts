@@ -26,7 +26,6 @@ import {
 	aggregateNestedUsage,
 	boundFinalHandoff,
 	boundText,
-	COMBINED_HANDOFF_MAX_BYTES,
 	DEFAULT_TIMEOUT_SECONDS,
 	FINAL_HANDOFF_MAX_BYTES,
 	STALL_TIMEOUT_SECONDS,
@@ -132,48 +131,38 @@ function sanitizeResultForDetails(result: SingleResult): SubagentResultDetails {
 	};
 }
 
-export const ThinkingLevelParam = Type.Optional(
-	Type.Unsafe<ThinkingLevel>({
-		type: "string",
-		enum: ["off", "minimal", "low", "medium", "high", "xhigh", "max"],
-		description:
-			"Reasoning level for this task, or the default for new parallel items. Default: the model's level in pi settings.",
-	}),
-);
+const thinkingLevelParam = (description?: string) =>
+	Type.Optional(
+		Type.Unsafe<ThinkingLevel>({
+			type: "string",
+			enum: ["off", "minimal", "low", "medium", "high", "xhigh", "max"],
+			...(description === undefined ? {} : { description }),
+		}),
+	);
 
-const ModelParam = Type.Optional(
-	Type.String({
-		description:
-			'Model for a new subagent: a name that identifies one enabled model, such as "opus". Default: the top-level model, then your own.',
-	}),
-);
-
-const ResumeParam = Type.Optional(
-	Type.String({
-		description: "Subagent id from an earlier result; continues that subagent instead of starting one. Replaces model.",
-	}),
-);
-
-export const TaskItem = Type.Object({
-	model: ModelParam,
-	task: Type.String({ description: "Task to delegate" }),
-	resume: ResumeParam,
-	thinkingLevel: ThinkingLevelParam,
-});
-
-export const SubagentParams = Type.Object({
+// Task items take the same fields as the top level, so only the top level describes them.
+const SubagentParams = Type.Object({
 	model: Type.Optional(
 		Type.String({
-			description:
-				'Model for a new subagent, or the default for new parallel items: a name that identifies one enabled model, such as "opus". Default: your own model.',
+			description: 'Name identifying one enabled model, such as "opus". Default: your own model.',
 		}),
 	),
-	task: Type.Optional(Type.String({ description: "Task to delegate (for single mode)" })),
-	resume: ResumeParam,
-	tasks: Type.Optional(
-		Type.Array(TaskItem, { description: "Array of {task, model or resume} for parallel execution" }),
+	task: Type.Optional(Type.String({ description: "Task for one subagent" })),
+	resume: Type.Optional(
+		Type.String({ description: "Subagent id from an earlier result: continue that subagent. Replaces model." }),
 	),
-	thinkingLevel: ThinkingLevelParam,
+	tasks: Type.Optional(
+		Type.Array(
+			Type.Object({
+				model: Type.Optional(Type.String()),
+				task: Type.String(),
+				resume: Type.Optional(Type.String()),
+				thinkingLevel: thinkingLevelParam(),
+			}),
+			{ description: "Parallel tasks; top-level model and thinkingLevel are their defaults" },
+		),
+	),
+	thinkingLevel: thinkingLevelParam("Reasoning level. Default: the model's level in pi settings."),
 });
 
 interface DispatchItem {
@@ -297,9 +286,7 @@ export default function (pi: ExtensionAPI, sdkServices = createLazySdkRunnerServ
 		name: SUBAGENT_LOADER_TOOL_NAME,
 		exposure: "model-only",
 		label: "Load Subagents",
-		description:
-			"Enable subagent delegation (single, parallel, resume) for this session. Call before delegating work to a subagent.",
-		promptSnippet: "Subagents available on demand: call load_subagents to enable delegation.",
+		description: "Enable the subagent tool. Call before delegating work to subagents.",
 		parameters: Type.Object({}),
 		async execute() {
 			const active = pi.getActiveTools();
@@ -387,11 +374,10 @@ export default function (pi: ExtensionAPI, sdkServices = createLazySdkRunnerServ
 		exposure: "model-only",
 		label: "Subagent",
 		description: [
-			"Delegate tasks to subagents: single (task) or parallel (tasks).",
-			"Use narrow, focused work packages with clear instructions. Avoid running expensive operations, such as builds, in parallel.",
-			"Each result carries a subagent id; pass it as resume (in place of model) with a new task to continue that subagent with its context, within an hour of its last use.",
-			`A final handoff over ${FINAL_HANDOFF_MAX_BYTES} bytes, or the largest ones in a parallel batch over ${COMBINED_HANDOFF_MAX_BYTES} bytes, is truncated, with the full text saved to a file named in the output.`,
-			`A subagent that runs past ${DEFAULT_TIMEOUT_SECONDS / 60} minutes, or shows no activity for ${STALL_TIMEOUT_SECONDS / 60} minutes, is interrupted and asked for a status report, which is returned as its failed result; resume it or start a narrower task.`,
+			"Delegate to subagents: one (task) or several in parallel (tasks).",
+			"Give each a narrow task with clear instructions; do not run expensive operations such as builds in parallel.",
+			"Each result ends with a subagent id; pass it as resume with a new task to continue that subagent with its context, within an hour of its last use.",
+			`A subagent is interrupted after ${DEFAULT_TIMEOUT_SECONDS / 60} minutes, or ${STALL_TIMEOUT_SECONDS / 60} without activity, and returns a status report.`,
 			"Omit optional parameters to use their defaults.",
 		].join(" "),
 		parameters: SubagentParams,

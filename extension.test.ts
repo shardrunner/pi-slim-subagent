@@ -176,7 +176,6 @@ test(
 			const alreadyLoaded = await invoke("load_subagents", {});
 			assert.deepEqual(alreadyLoaded, loaded);
 			assert.deepEqual(active, ["read", "load_subagents", "subagent"]);
-			assert.match(tools.get("load_subagents")!.promptSnippet ?? "", /on demand/);
 			// Tree navigation before the loader call hides the dispatch tool again.
 			await events.get("session_tree")!({ type: "session_tree", newLeafId: null, oldLeafId: null }, ctx);
 			assert.deepEqual(active, ["read", "load_subagents"]);
