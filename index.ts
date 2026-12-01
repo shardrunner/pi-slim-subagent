@@ -35,6 +35,7 @@ import {
 import { ActiveRunRegistry, type RunSnapshot } from "./run-registry.ts";
 import { ResumableSessions } from "./resumable-sessions.ts";
 import { reconcileDynamicallyLoadedTool } from "./tool-activation.ts";
+import { formatDuration, ThreadView } from "./thread-view.ts";
 
 const SUBAGENT_TOOL_NAME = "subagent";
 const SUBAGENT_LOADER_TOOL_NAME = "load_subagents";
@@ -42,15 +43,6 @@ const DETAILS_TEXT_MAX_BYTES = 2 * 1024;
 const DETAILS_TEXT_MAX_LINES = 80;
 const DETAILS_TOOL_CALL_LIMIT = 32;
 const DETAILS_IDENTIFIER_MAX_BYTES = 256;
-
-function formatDuration(milliseconds: number): string {
-	const seconds = Math.max(0, Math.floor(milliseconds / 1000));
-	if (seconds < 60) return `${seconds}s`;
-	const minutes = Math.floor(seconds / 60);
-	if (minutes < 60) return `${minutes}m ${seconds % 60}s`;
-	const hours = Math.floor(minutes / 60);
-	return `${hours}h ${minutes % 60}m`;
-}
 
 function formatRunSummary(run: RunSnapshot, now: number): string {
 	const tool = run.currentTool ? ` tool:${run.currentTool}` : "";
@@ -330,8 +322,24 @@ export default function (pi: ExtensionAPI, sdkServices = createLazySdkRunnerServ
 		},
 	});
 
+	/** Cover the main thread with one subagent's live thread until the operator leaves it. */
+	const openThread = (ctx: ExtensionContext, runId: string): Promise<void> =>
+		ctx.ui.custom<void>(
+			(tui, theme, _keybindings, done) =>
+				new ThreadView({
+					tui,
+					theme,
+					cwd: ctx.cwd,
+					runs: () => runRegistry.list(),
+					runId,
+					cancel: (id) => runRegistry.cancel(id),
+					close: () => done(),
+				}),
+			{ overlay: true, overlayOptions: { width: "100%", maxHeight: "100%", anchor: "top-left" } },
+		);
+
 	pi.registerCommand("agents", {
-		description: "List active subagents, inspect one run, or cancel one with: /agents cancel <run-id>",
+		description: "Open a running subagent's thread to watch, steer or cancel it; /agents cancel <run-id> also cancels",
 		handler: async (args, ctx) => {
 			const requestedId = args.trim();
 			const now = Date.now();
@@ -347,9 +355,8 @@ export default function (pi: ExtensionAPI, sdkServices = createLazySdkRunnerServ
 				if (requestedId) {
 					if (/\s/.test(requestedId)) throw new Error("Usage: /agents [run-id] | /agents cancel <run-id>");
 					const run = runRegistry.get(requestedId);
-					const lines = formatRunDetails(run, now);
-					if (ctx.mode === "tui") await ctx.ui.select(`Subagent ${run.runId.slice(0, 8)} — Esc to close`, lines);
-					else ctx.ui.notify(lines.join("\n"), "info");
+					if (ctx.mode === "tui") await openThread(ctx, run.runId);
+					else ctx.ui.notify(formatRunDetails(run, now).join("\n"), "info");
 					return;
 				}
 
@@ -363,12 +370,13 @@ export default function (pi: ExtensionAPI, sdkServices = createLazySdkRunnerServ
 					ctx.ui.notify(summaries.join("\n"), "info");
 					return;
 				}
-				const selected = await ctx.ui.select("Subagents — Enter for details, Esc to close", summaries);
+				// With one run there is nothing to choose between.
+				const selected =
+					runs.length === 1 ? summaries[0] : await ctx.ui.select("Subagents — Enter to open, Esc to close", summaries);
 				if (!selected) return;
 				const selectedIndex = summaries.indexOf(selected);
 				if (selectedIndex < 0) return;
-				const run = runs[selectedIndex];
-				await ctx.ui.select(`Subagent ${run.runId.slice(0, 8)} — Esc to close`, formatRunDetails(run, Date.now()));
+				await openThread(ctx, runs[selectedIndex].runId);
 			} catch (error: unknown) {
 				ctx.ui.notify(error instanceof Error ? error.message : String(error), "error");
 			}
