@@ -231,7 +231,6 @@ and look for leftover processes. Don't reload to get around running work.
 | Model is not available to subagents    | The model must be set up in Pi, or come from a native provider that an extension registered in the main session. |
 | Authentication failure                 | Use a model authenticated in Pi. Credentials that exist only at runtime, such as `--api-key`, don't carry over.  |
 | Custom tool unavailable                | Subagents only get built-in tools.                                                                               |
-| Project trust rejection                | Subagents load project settings and context files, so a project with `.pi` resources must be trusted in Pi.      |
 | All slots blocked after a timeout      | Unfinished work still holds every slot. Check `/agents`; see cancellation above.                                 |
 | Setup keeps failing                    | Setup failures are cached. Fix the configuration, then reload once old work has stopped.                         |
 

@@ -1,5 +1,4 @@
 import * as fs from "node:fs";
-import * as os from "node:os";
 import * as path from "node:path";
 import type { PromptOptions } from "@earendil-works/pi-coding-agent";
 import type { ChildModel, ThinkingLevel } from "./models.ts";
@@ -42,56 +41,9 @@ function canonicalDirectory(candidate: string, baseDir?: string): string {
 	return canonical;
 }
 
-function hasProtectedPiResources(cwd: string, configDirName: string): boolean {
-	const configDir = path.join(cwd, configDirName);
-	return [
-		path.join(configDir, "settings.json"),
-		path.join(configDir, "extensions"),
-		path.join(configDir, "skills"),
-		path.join(configDir, "prompts"),
-		path.join(configDir, "themes"),
-		path.join(configDir, "SYSTEM.md"),
-		path.join(configDir, "APPEND_SYSTEM.md"),
-	].some((candidate) => fs.existsSync(candidate));
-}
-
-function projectSkillSearchBoundary(cwd: string): string {
-	let current = cwd;
-	while (true) {
-		if (fs.existsSync(path.join(current, ".git"))) return current;
-		const parent = path.dirname(current);
-		if (parent === current) return current;
-		current = parent;
-	}
-}
-
-function hasProtectedProjectSkills(cwd: string): boolean {
-	const boundary = projectSkillSearchBoundary(cwd);
-	const globalSkills = path.resolve(os.homedir(), ".agents", "skills");
-	let current = cwd;
-	while (true) {
-		const candidate = path.resolve(current, ".agents", "skills");
-		if (candidate !== globalSkills && fs.existsSync(candidate)) return true;
-		if (current === boundary) return false;
-		const parent = path.dirname(current);
-		if (parent === current) return false;
-		current = parent;
-	}
-}
-
-export function hasProtectedProjectResources(cwd: string, configDirName: string = ".pi"): boolean {
-	return hasProtectedPiResources(cwd, configDirName) || hasProtectedProjectSkills(cwd);
-}
-
-/** Every child runs in the parent's cwd; its project resources load only when the project is trusted. */
-export function validateChildCwd(cwd: string, projectTrusted: boolean, configDirName?: string): string {
-	const childCwd = canonicalDirectory(cwd);
-	if (!projectTrusted && hasProtectedProjectResources(childCwd, configDirName)) {
-		throw new Error(
-			`Child cwd contains protected project resources, but the current project is not trusted: ${childCwd}`,
-		);
-	}
-	return childCwd;
+/** Every child runs in the parent's cwd, which must be an existing directory. */
+export function validateChildCwd(cwd: string): string {
+	return canonicalDirectory(cwd);
 }
 
 export function normalizeTimeoutSeconds(value: number | undefined): number {
@@ -303,7 +255,11 @@ export function sanitizeAssistantMessage(message: AgentMessage): AgentMessage {
 				textTruncated = textBlock.text !== combined;
 			} else if (record.type === "toolCall" && typeof record.name === "string" && toolCount < 32) {
 				toolCount++;
-				content.push({ type: "toolCall", name: boundText(record.name, { maxBytes: 128, maxLines: 1 }), arguments: {} });
+				content.push({
+					type: "toolCall",
+					name: boundText(record.name, { maxBytes: 128, maxLines: 1 }),
+					arguments: record.arguments ?? {},
+				});
 			}
 		}
 	}

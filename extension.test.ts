@@ -154,7 +154,6 @@ test(
 			parent.appendMessage(fauxAssistantMessage("parent ready"));
 			const ctx = {
 				cwd: root,
-				isProjectTrusted: () => true,
 				sessionManager: parent,
 				scopedModels: [{ model: faux.getModel() }],
 				modelRegistry: { getAvailable: () => [], getRegisteredNativeProvider: () => undefined },

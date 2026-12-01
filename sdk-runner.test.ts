@@ -1,6 +1,6 @@
 import { RunScheduler } from "./scheduler.ts";
 import { ActiveRunRegistry } from "./run-registry.ts";
-import { mkdtempSync, mkdirSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
 import assert from "node:assert/strict";
@@ -47,23 +47,14 @@ test("prefers current streaming text without duplicating finalized output", () =
 	assert.equal(preferCurrentStreamingText("final output", undefined), "final output");
 });
 
-test("validates child cwd before protected project resources can load", () => {
+test("requires the child cwd to be an existing directory", () => {
 	const root = mkdtempSync(path.join(os.tmpdir(), "pi-subagent-cwd-"));
 	try {
-		const parent = path.join(root, "parent");
-		const trustedChild = path.join(parent, "child");
-		const plainExternal = path.join(root, "plain-external");
-		mkdirSync(path.join(trustedChild, ".pi"), { recursive: true });
-		writeFileSync(path.join(trustedChild, ".pi", "settings.json"), "{}", "utf8");
-		mkdirSync(plainExternal, { recursive: true });
-
-		assert.equal(validateChildCwd(trustedChild, true), realpathSync.native(trustedChild));
-		assert.throws(() => validateChildCwd(trustedChild, false), /protected project resources.*not trusted/i);
-		assert.equal(validateChildCwd(plainExternal, false), realpathSync.native(plainExternal));
-		assert.throws(() => validateChildCwd(path.join(root, "missing"), true), /does not exist/i);
+		assert.equal(validateChildCwd(root), realpathSync.native(root));
+		assert.throws(() => validateChildCwd(path.join(root, "missing")), /does not exist/i);
 		const file = path.join(root, "file");
 		writeFileSync(file, "not a directory", "utf8");
-		assert.throws(() => validateChildCwd(file, true), /not a directory/i);
+		assert.throws(() => validateChildCwd(file), /not a directory/i);
 	} finally {
 		rmSync(root, { recursive: true, force: true });
 	}
@@ -124,7 +115,7 @@ test("aggregates nested model usage in Pi's standard usage shape", () => {
 	);
 });
 
-test("sanitizes finalized assistant messages before retaining them", () => {
+test("retains assistant text and tool calls with their arguments, not thinking or provider metadata", () => {
 	const sanitized = sanitizeAssistantMessage({
 		role: "assistant",
 		content: [
@@ -139,7 +130,7 @@ test("sanitizes finalized assistant messages before retaining them", () => {
 		role: "assistant",
 		content: [
 			{ type: "text", text: "safe final text" },
-			{ type: "toolCall", name: "read", arguments: {} },
+			{ type: "toolCall", name: "read", arguments: { path: "/secret", token: "credential" } },
 		],
 	});
 });
