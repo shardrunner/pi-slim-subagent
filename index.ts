@@ -131,38 +131,28 @@ function sanitizeResultForDetails(result: SingleResult): SubagentResultDetails {
 	};
 }
 
-const thinkingLevelParam = (description?: string) =>
-	Type.Optional(
-		Type.Unsafe<ThinkingLevel>({
-			type: "string",
-			enum: ["off", "minimal", "low", "medium", "high", "xhigh", "max"],
-			...(description === undefined ? {} : { description }),
-		}),
-	);
-
-// Task items take the same fields as the top level, so only the top level describes them.
 const SubagentParams = Type.Object({
-	model: Type.Optional(
-		Type.String({
-			description: 'Name identifying one enabled model, such as "opus". Default: your own model.',
+	tasks: Type.Array(
+		Type.Object({
+			task: Type.String(),
+			model: Type.Optional(
+				Type.String({
+					description: 'Name identifying one enabled model, such as "opus". Default: your own model.',
+				}),
+			),
+			resume: Type.Optional(
+				Type.String({ description: "Subagent id from an earlier result: continue that subagent. Replaces model." }),
+			),
+			thinkingLevel: Type.Optional(
+				Type.Unsafe<ThinkingLevel>({
+					type: "string",
+					enum: ["off", "minimal", "low", "medium", "high", "xhigh", "max"],
+					description: "Reasoning level. Default: the model's level in pi settings.",
+				}),
+			),
 		}),
+		{ minItems: 1 },
 	),
-	task: Type.Optional(Type.String({ description: "Task for one subagent" })),
-	resume: Type.Optional(
-		Type.String({ description: "Subagent id from an earlier result: continue that subagent. Replaces model." }),
-	),
-	tasks: Type.Optional(
-		Type.Array(
-			Type.Object({
-				model: Type.Optional(Type.String()),
-				task: Type.String(),
-				resume: Type.Optional(Type.String()),
-				thinkingLevel: thinkingLevelParam(),
-			}),
-			{ description: "Parallel tasks; top-level model and thinkingLevel are their defaults" },
-		),
-	),
-	thinkingLevel: thinkingLevelParam("Reasoning level. Default: the model's level in pi settings."),
 });
 
 interface DispatchItem {
@@ -202,11 +192,7 @@ export default function (pi: ExtensionAPI, sdkServices = createLazySdkRunnerServ
 	const sessions = new ResumableSessions();
 
 	/** Validate every item, then check out the resumed sessions, so a bad call fails before anything runs. */
-	const prepare = (
-		items: readonly DispatchItem[],
-		ctx: ExtensionContext,
-		defaults: { model?: string; thinkingLevel?: SingleAgentRunRequest["thinkingLevel"] } = {},
-	): PreparedItem[] => {
+	const prepare = (items: readonly DispatchItem[], ctx: ExtensionContext): PreparedItem[] => {
 		const models = enabledModels(ctx);
 		const fresh = items.map((item) => {
 			if (item.resume !== undefined) {
@@ -215,13 +201,12 @@ export default function (pi: ExtensionAPI, sdkServices = createLazySdkRunnerServ
 				}
 				return undefined;
 			}
-			const name = item.model ?? defaults.model;
-			const model: ChildModel | undefined = name === undefined ? ctx.model : resolveChildModel(name, models);
+			const model: ChildModel | undefined =
+				item.model === undefined ? ctx.model : resolveChildModel(item.model, models);
 			if (model === undefined) throw new Error("The parent has no current model; provide model");
-			// Most specific first: this item, the call, then a :level suffix in enabledModels. Unset leaves it to pi settings.
+			// The item's own level, then a :level suffix in enabledModels. Unset leaves it to pi settings.
 			const thinkingLevel =
 				item.thinkingLevel ??
-				defaults.thinkingLevel ??
 				ctx.scopedModels.find((scoped) => scoped.model.provider === model.provider && scoped.model.id === model.id)
 					?.thinkingLevel;
 			return { model, thinkingLevel };
@@ -374,9 +359,9 @@ export default function (pi: ExtensionAPI, sdkServices = createLazySdkRunnerServ
 		exposure: "model-only",
 		label: "Subagent",
 		description: [
-			"Delegate to subagents: one (task) or several in parallel (tasks).",
+			"Delegate tasks to subagents; several tasks run in parallel.",
 			"Give each a narrow task with clear instructions; do not run expensive operations such as builds in parallel.",
-			"Each result ends with a subagent id; pass it as resume with a new task to continue that subagent with its context, within an hour of its last use.",
+			"Each result carries a subagent id; pass it as resume with a new task to continue that subagent with its context, within an hour of its last use.",
 			`A subagent is interrupted after ${DEFAULT_TIMEOUT_SECONDS / 60} minutes, or ${STALL_TIMEOUT_SECONDS / 60} without activity, and returns a status report.`,
 			"Omit optional parameters to use their defaults.",
 		].join(" "),
@@ -385,14 +370,7 @@ export default function (pi: ExtensionAPI, sdkServices = createLazySdkRunnerServ
 		async execute(_toolCallId, params, signal, onUpdate, ctx) {
 			const cwd = validateChildCwd(ctx.cwd, ctx.isProjectTrusted(), CONFIG_DIR_NAME);
 
-			const hasTasks = (params.tasks?.length ?? 0) > 0;
-			const hasSingle = Boolean(params.task);
-			if (Number(hasTasks) + Number(hasSingle) !== 1) {
-				throw new Error("Provide exactly one subagent mode: single or parallel");
-			}
-			if (hasTasks && params.resume !== undefined) {
-				throw new Error("In parallel mode, put resume on the task it applies to");
-			}
+			if (params.tasks.length === 0) throw new Error("Provide at least one task");
 
 			const startedAt = performance.now();
 			const makeDetails =
@@ -410,8 +388,8 @@ export default function (pi: ExtensionAPI, sdkServices = createLazySdkRunnerServ
 				stallSeconds: limits.stallSeconds,
 				reportSeconds: limits.reportSeconds,
 			};
-			if (params.tasks && params.tasks.length > 0) {
-				const tasks = prepare(params.tasks, ctx, params);
+			if (params.tasks.length > 1) {
+				const tasks = prepare(params.tasks, ctx);
 				// Every child event redraws the whole batch, so sanitize each finished row only once.
 				const finishedRows = new WeakMap<SingleResult, SubagentResultDetails>();
 				const progressRow = (result: SingleResult): SubagentResultDetails => {
@@ -448,7 +426,7 @@ export default function (pi: ExtensionAPI, sdkServices = createLazySdkRunnerServ
 				};
 			}
 
-			const [single] = prepare([{ ...params, task: params.task! }], ctx);
+			const [single] = prepare(params.tasks, ctx);
 			const result = await runSingleAgent(
 				context,
 				single,
@@ -477,20 +455,23 @@ export default function (pi: ExtensionAPI, sdkServices = createLazySdkRunnerServ
 		renderCall(args, theme, _context) {
 			const target = (item: { model?: string; resume?: string }): string =>
 				item.resume ? `resume ${item.resume}` : item.model || "current model";
-			if (args.tasks && args.tasks.length > 0) {
+			// Arguments are partial while the call streams in.
+			const tasks = args.tasks ?? [];
+			if (tasks.length > 1) {
 				let text =
-					theme.fg("toolTitle", theme.bold("subagent ")) + theme.fg("accent", `parallel (${args.tasks.length} tasks)`);
-				for (const t of args.tasks.slice(0, 3)) {
+					theme.fg("toolTitle", theme.bold("subagent ")) + theme.fg("accent", `parallel (${tasks.length} tasks)`);
+				for (const t of tasks.slice(0, 3)) {
 					const task = t.task ?? "";
 					const preview = task.length > 40 ? `${task.slice(0, 40)}...` : task;
-					text += `\n  ${theme.fg("accent", target({ ...t, model: t.model ?? args.model }))}${theme.fg("dim", ` ${preview}`)}`;
+					text += `\n  ${theme.fg("accent", target(t))}${theme.fg("dim", ` ${preview}`)}`;
 				}
-				if (args.tasks.length > 3) text += `\n  ${theme.fg("muted", `... +${args.tasks.length - 3} more`)}`;
+				if (tasks.length > 3) text += `\n  ${theme.fg("muted", `... +${tasks.length - 3} more`)}`;
 				return new Text(text, 0, 0);
 			}
-			const preview = args.task ? (args.task.length > 60 ? `${args.task.slice(0, 60)}...` : args.task) : "...";
+			const single: Partial<DispatchItem> = tasks[0] ?? {};
+			const preview = single.task ? (single.task.length > 60 ? `${single.task.slice(0, 60)}...` : single.task) : "...";
 			return new Text(
-				`${theme.fg("toolTitle", theme.bold("subagent "))}${theme.fg("accent", target(args))}\n  ${theme.fg("dim", preview)}`,
+				`${theme.fg("toolTitle", theme.bold("subagent "))}${theme.fg("accent", target(single))}\n  ${theme.fg("dim", preview)}`,
 				0,
 				0,
 			);

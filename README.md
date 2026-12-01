@@ -111,8 +111,8 @@ status and its recent output and tool calls.
 }
 ```
 
-A top-level `model` or `thinkingLevel` is the default for the tasks
-that set none.
+A call always takes a `tasks` list. One task runs a single subagent; several run in
+parallel. Each task sets its own `model` and `thinkingLevel`.
 
 ### Resuming a subagent
 
@@ -122,7 +122,7 @@ Every result whose subagent started carries a subagent id: a single run ends wit
 context:
 
 ```json
-{ "resume": "3fa9c1", "task": "Address these specific review findings ..." }
+{ "tasks": [{ "resume": "3fa9c1", "task": "Address these specific review findings ..." }] }
 ```
 
 ```json

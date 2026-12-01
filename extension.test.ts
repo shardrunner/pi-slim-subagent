@@ -193,7 +193,7 @@ test(
 			const theme = { fg: (_color: string, text: string) => text, bold: (text: string) => text } as Theme;
 			assert.doesNotThrow(() => tools.get("subagent")!.renderCall!({}, theme, {} as never).render(80));
 			const schema = tools.get("subagent")!.parameters as { properties: Record<string, unknown> };
-			assert.deepEqual(Object.keys(schema.properties).sort(), ["model", "resume", "task", "tasks", "thinkingLevel"]);
+			assert.deepEqual(Object.keys(schema.properties).sort(), ["tasks"]);
 
 			const parentTranscripts = readdirSync(root, { recursive: true, encoding: "utf8" }).filter((file) =>
 				file.endsWith(".jsonl"),
@@ -210,7 +210,7 @@ test(
 					return fauxAssistantMessage("fresh result");
 				},
 			]);
-			const fresh = await invoke("subagent", { model: "faux", task: "fresh task" });
+			const fresh = await invoke("subagent", { tasks: [{ model: "faux", task: "fresh task" }] });
 			assert.match(JSON.stringify(fresh.content), /fresh result/);
 			assert.equal(fresh.isError, false);
 			assert.ok(fresh.usage);
@@ -220,7 +220,7 @@ test(
 			const transcripts = () =>
 				readdirSync(root, { recursive: true, encoding: "utf8" }).filter((file) => file.endsWith(".jsonl"));
 			faux.setResponses([fauxAssistantMessage("remember the codeword walnut")]);
-			const created = await invoke("subagent", { model: "faux", task: "Remember walnut" });
+			const created = await invoke("subagent", { tasks: [{ model: "faux", task: "Remember walnut" }] });
 			assert.equal(created.isError, false);
 			const id = (created.details as any).results[0].resumeId;
 			assert.match(id, /^[a-f0-9]{6}$/);
@@ -231,7 +231,7 @@ test(
 					return fauxAssistantMessage("walnut");
 				},
 			]);
-			const resumed = await invoke("subagent", { resume: id, task: "What was the codeword?" });
+			const resumed = await invoke("subagent", { tasks: [{ resume: id, task: "What was the codeword?" }] });
 			assert.equal(resumed.isError, false);
 			assert.match(JSON.stringify(resumed.content), /walnut/);
 			assert.equal((resumed.details as any).results[0].resumeId, id);
@@ -263,11 +263,14 @@ test(
 					return fauxAssistantMessage("second resume");
 				},
 			]);
-			const secondResumed = await invoke("subagent", { resume: secondId, task: "Again" });
+			const secondResumed = await invoke("subagent", { tasks: [{ resume: secondId, task: "Again" }] });
 			assert.match(JSON.stringify(secondResumed.content), /second resume/);
 
 			// A rejected call leaves the sessions it named resumable.
-			await assert.rejects(invoke("subagent", { resume: id, model: "faux", task: "x" }), /keeps its model/);
+			await assert.rejects(
+				invoke("subagent", { tasks: [{ resume: id, model: "faux", task: "x" }] }),
+				/keeps its model/,
+			);
 			await assert.rejects(
 				invoke("subagent", {
 					tasks: [
@@ -290,7 +293,7 @@ test(
 			faux.setResponses([fauxAssistantMessage("default model result")]);
 			const defaulted = await tools
 				.get("subagent")!
-				.execute("call", { task: "x" }, undefined, undefined, { ...ctx, model: faux.getModel() } as never);
+				.execute("call", { tasks: [{ task: "x" }] }, undefined, undefined, { ...ctx, model: faux.getModel() } as never);
 			assert.match(JSON.stringify(defaulted.content), /default model result/);
 			assert.equal((defaulted.details as any).results[0].requestedModel, "offline/faux");
 			await assert.rejects(invoke("subagent", { tasks: [{ task: "x" }] }), /no current model/);
@@ -301,13 +304,12 @@ test(
 				seen.push(options?.reasoning);
 				return fauxAssistantMessage("leveled");
 			};
-			faux.setResponses([recordLevel, recordLevel, recordLevel]);
+			faux.setResponses([recordLevel, recordLevel]);
 			const run = (args: Record<string, unknown>) =>
 				tools.get("subagent")!.execute("call", args, undefined, undefined, leveled as never);
-			await run({ model: "faux", task: "x" });
-			await run({ model: "faux", task: "x", thinkingLevel: "high" });
-			await run({ thinkingLevel: "medium", tasks: [{ model: "faux", task: "x" }] });
-			assert.deepEqual(seen, ["low", "high", "medium"]);
+			await run({ tasks: [{ model: "faux", task: "x" }] });
+			await run({ tasks: [{ model: "faux", task: "x", thinkingLevel: "high" }] });
+			assert.deepEqual(seen, ["low", "high"]);
 			// A provider that a parent extension registered is reused by the child, without loading that extension.
 			const parentRuntime = await ModelRuntime.create({
 				credentials: new InMemoryCredentialStore(),
@@ -322,13 +324,13 @@ test(
 			extension.setResponses([fauxAssistantMessage("inherited provider result")]);
 			const inherited = await tools
 				.get("subagent")!
-				.execute("call", { task: "x" }, undefined, undefined, inheriting as never);
+				.execute("call", { tasks: [{ task: "x" }] }, undefined, undefined, inheriting as never);
 			assert.match(JSON.stringify(inherited.content), /inherited provider result/);
 			assert.equal((inherited.details as any).results[0].requestedModel, "claude-code/faux");
 			// The registration stays out of the shared runtime.
 			assert.equal(modelRuntime.getModel("claude-code", "faux"), undefined);
 			// A model that neither the child runtime nor a parent-registered provider knows cannot run.
-			const foreign = await tools.get("subagent")!.execute("call", { task: "x" }, undefined, undefined, {
+			const foreign = await tools.get("subagent")!.execute("call", { tasks: [{ task: "x" }] }, undefined, undefined, {
 				...ctx,
 				model: { provider: "claude-code", id: "faux" },
 			} as never);
@@ -336,12 +338,11 @@ test(
 			assert.match(JSON.stringify(foreign.content), /claude-code\/faux is not available to subagents; pass model/);
 			assert.equal((foreign.details as any).results[0].resumeId, undefined);
 			await assert.rejects(
-				invoke("subagent", { resume: id, tasks: [{ model: "faux", task: "x" }] }),
-				/put resume on the task/,
+				invoke("subagent", { tasks: [{ resume: id, thinkingLevel: "low", task: "x" }] }),
+				/keeps its model/,
 			);
-			await assert.rejects(invoke("subagent", { resume: id, thinkingLevel: "low", task: "x" }), /keeps its model/);
 			faux.setResponses([fauxAssistantMessage("walnut once more")]);
-			const afterRejections = await invoke("subagent", { resume: id, task: "And again?" });
+			const afterRejections = await invoke("subagent", { tasks: [{ resume: id, task: "And again?" }] });
 			assert.match(JSON.stringify(afterRejections.content), /walnut once more/);
 
 			// A child still stopping after a timeout keeps its id, which reads as running until it settles.
@@ -350,19 +351,19 @@ test(
 				() => new Promise((resolve) => (finishSlowReply = () => resolve(fauxAssistantMessage("too late")))),
 			]);
 			limits.timeoutSeconds = 0.05;
-			const slow = await invoke("subagent", { model: "faux", task: "Take your time" });
+			const slow = await invoke("subagent", { tasks: [{ model: "faux", task: "Take your time" }] });
 			delete limits.timeoutSeconds;
 			assert.equal(slow.isError, true);
 			assert.equal((slow.details as any).results[0].timedOut, true);
 			const slowId = (slow.details as any).results[0].resumeId;
 			assert.match(slowId, /^[a-f0-9]{6}$/);
-			await assert.rejects(invoke("subagent", { resume: slowId, task: "Anything yet?" }), /still running/);
+			await assert.rejects(invoke("subagent", { tasks: [{ resume: slowId, task: "Anything yet?" }] }), /still running/);
 			finishSlowReply();
 			faux.setResponses([fauxAssistantMessage("recovered")]);
 			let recovered;
 			for (let attempt = 0; recovered === undefined; attempt++) {
 				try {
-					recovered = await invoke("subagent", { resume: slowId, task: "What did you find?" });
+					recovered = await invoke("subagent", { tasks: [{ resume: slowId, task: "What did you find?" }] });
 				} catch (error: unknown) {
 					if (attempt > 200 || !/still running/.test(String(error))) throw error;
 					await new Promise((resolve) => setTimeout(resolve, 10));
@@ -379,7 +380,7 @@ test(
 				fauxAssistantMessage("report: halfway through"),
 			]);
 			limits.stallSeconds = 0.05;
-			const stalled = await invoke("subagent", { model: "faux", task: "Go quiet" });
+			const stalled = await invoke("subagent", { tasks: [{ model: "faux", task: "Go quiet" }] });
 			delete limits.stallSeconds;
 			assert.equal(stalled.isError, true);
 			assert.equal((stalled.details as any).results[0].stalledAfterSeconds, 0.05);
@@ -393,11 +394,14 @@ test(
 			await events.get("session_shutdown")!({}, ctx);
 			register(pi, async () => ({ modelRuntime }));
 			await events.get("session_start")!({ reason: "reload" }, ctx);
-			await assert.rejects(invoke("subagent", { resume: id, task: "What was the codeword?" }), /Unknown subagent id/);
+			await assert.rejects(
+				invoke("subagent", { tasks: [{ resume: id, task: "What was the codeword?" }] }),
+				/Unknown subagent id/,
+			);
 
 			// An unknown model fails the whole call before any child starts.
 			await assert.rejects(
-				invoke("subagent", { model: "missing", task: "test" }),
+				invoke("subagent", { tasks: [{ model: "missing", task: "test" }] }),
 				/Unknown model "missing"\. Enabled models: offline\/faux\./,
 			);
 			await assert.rejects(
@@ -409,12 +413,7 @@ test(
 				}),
 				/Unknown model "missing"/,
 			);
-			// A top-level model is the default for new parallel tasks, so a bad one is not silently ignored.
-			await assert.rejects(
-				invoke("subagent", { model: "missing", tasks: [{ task: "test" }] }),
-				/Unknown model "missing"/,
-			);
-			await assert.rejects(invoke("subagent", { model: "", task: "test" }), /Unknown model ""/);
+			await assert.rejects(invoke("subagent", { tasks: [{ model: "", task: "test" }] }), /Unknown model ""/);
 			assert.equal(faux.getPendingResponseCount(), 0);
 			// Without enabledModels, any available model can be named.
 			const unscoped = {
@@ -425,12 +424,9 @@ test(
 			faux.setResponses([fauxAssistantMessage("unscoped result")]);
 			const unscopedResult = await tools
 				.get("subagent")!
-				.execute("call", { model: "offline/faux", task: "test" }, undefined, undefined, unscoped as never);
+				.execute("call", { tasks: [{ model: "offline/faux", task: "test" }] }, undefined, undefined, unscoped as never);
 			assert.match(JSON.stringify(unscopedResult.content), /unscoped result/);
-			await assert.rejects(
-				invoke("subagent", { model: "faux", task: "one", tasks: [{ model: "faux", task: "two" }] }),
-				/exactly one/,
-			);
+			await assert.rejects(invoke("subagent", { tasks: [] }), /at least one task/);
 			await events.get("session_shutdown")!({}, ctx);
 		} finally {
 			for (const [key, value] of Object.entries({
@@ -522,7 +518,7 @@ test(
 						for (const name of names) assert.ok(declared.includes(name), name);
 						return call("probe");
 					},
-					call("subagent", { model: faux.getModel().id, task: "test" }),
+					call("subagent", { tasks: [{ model: faux.getModel().id, task: "test" }] }),
 					fauxAssistantMessage("done"),
 				]);
 				await session.prompt("Test orchestration without children");
