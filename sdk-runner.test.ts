@@ -24,6 +24,7 @@ import {
 import {
 	aggregateNestedUsage,
 	appendAgentSystemPrompt,
+	CONCISE_HANDOFF_SYSTEM_PROMPT,
 	boundCombinedHandoffs,
 	boundFinalHandoff,
 	boundText,
@@ -283,12 +284,9 @@ test("appends the selected agent prompt after the normal resource prompt", () =>
 		"base",
 		"context",
 		" selected agent ",
-		"Return a concise final handoff. Lead with the outcome. Include only actionable findings or changes, exact evidence or paths needed, and validation status. Omit exploration narrative, repeated task context, and generic advice.",
+		CONCISE_HANDOFF_SYSTEM_PROMPT,
 	]);
-	assert.deepEqual(appendAgentSystemPrompt(["base"], "   "), [
-		"base",
-		"Return a concise final handoff. Lead with the outcome. Include only actionable findings or changes, exact evidence or paths needed, and validation status. Omit exploration narrative, repeated task context, and generic advice.",
-	]);
+	assert.deepEqual(appendAgentSystemPrompt(["base"], "   "), ["base", CONCISE_HANDOFF_SYSTEM_PROMPT]);
 });
 
 test("shares the empty usage initializer for new result boundaries", () => {
