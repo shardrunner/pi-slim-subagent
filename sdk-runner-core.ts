@@ -517,7 +517,6 @@ export interface SdkTaskResult {
 	fullOutput?: string;
 	progress?: SdkProgress;
 	usage: UsageStats;
-	provider?: string;
 	model?: string;
 	stopReason?: string;
 	errorMessage?: string;
@@ -786,7 +785,6 @@ export async function collectSdkTask(
 			}
 			result.usage.contextTokens = numberValue(usage.totalTokens);
 		}
-		if (typeof message.provider === "string") result.provider = message.provider;
 		if (typeof message.model === "string") result.model = message.model;
 		if (typeof message.stopReason === "string") result.stopReason = message.stopReason;
 		if (typeof message.errorMessage === "string") result.errorMessage = message.errorMessage;

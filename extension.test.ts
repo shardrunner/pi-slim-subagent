@@ -142,7 +142,11 @@ test(
 				allowModelNetwork: false,
 				refreshOnCreate: false,
 			});
-			const faux = fauxProvider({ provider: "offline", models: [{ id: "faux" }], tokensPerSecond: Infinity });
+			const faux = fauxProvider({
+				provider: "offline",
+				models: [{ id: "faux", reasoning: true }],
+				tokensPerSecond: Infinity,
+			});
 			modelRuntime.registerNativeProvider(faux.provider);
 			const parent = SessionManager.create(root, join(root, "parent"));
 			parent.appendMessage({ role: "user", content: "parent", timestamp: Date.now() });
@@ -296,6 +300,20 @@ test(
 			assert.match(JSON.stringify(defaulted.content), /default model result/);
 			assert.equal((defaulted.details as any).results[0].requestedModel, "offline/faux");
 			await assert.rejects(invoke("subagent", { tasks: [{ task: "x" }] }), /no current model/);
+			// A :level suffix in enabledModels is the default thinking level; the dispatch can override it.
+			const leveled = { ...ctx, scopedModels: [{ model: faux.getModel(), thinkingLevel: "low" }] };
+			const seen: unknown[] = [];
+			const recordLevel = (_context: unknown, options: { reasoning?: unknown } | undefined) => {
+				seen.push(options?.reasoning);
+				return fauxAssistantMessage("leveled");
+			};
+			faux.setResponses([recordLevel, recordLevel, recordLevel]);
+			const run = (args: Record<string, unknown>) =>
+				tools.get("subagent")!.execute("call", args, undefined, undefined, leveled as never);
+			await run({ model: "faux", task: "x" });
+			await run({ model: "faux", task: "x", thinkingLevel: "high" });
+			await run({ thinkingLevel: "medium", tasks: [{ model: "faux", task: "x" }] });
+			assert.deepEqual(seen, ["low", "high", "medium"]);
 			// A parent model from an extension-registered provider does not exist in a child.
 			const foreign = await tools.get("subagent")!.execute("call", { task: "x" }, undefined, undefined, {
 				...ctx,

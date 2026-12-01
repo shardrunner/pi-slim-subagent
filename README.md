@@ -108,8 +108,7 @@ There are no agent definition files. A subagent is a plain Pi session on the mod
 - A given `model` is matched against `enabledModels` in your Pi settings. A short name is enough when it identifies exactly one enabled model: with `anthropic/claude-opus-5-5` enabled, `opus` selects it. Keep one model per family enabled and the short names follow whatever version you configure.
 - An exact `provider/id` or model id always wins. A name that matches several enabled models, or none, is rejected with the candidates before anything runs.
 - Without `enabledModels`, any model available in Pi can be named, and `load_subagents` does not list them.
-- `thinkingLevel` is optional. Omitted, the child uses the model's level from `modelThinkingLevels` in Pi settings, then Pi's default. A `:level` suffix in `enabledModels` is not used.
-- If a subagent answers on a different provider or model than the one dispatched, a warning is shown to you in the UI. It is not sent to the parent model.
+- `thinkingLevel` is optional. Omitted, the child uses the model's `:level` suffix in `enabledModels`, then its level in `modelThinkingLevels`, then Pi's default.
 - `load_subagents` returns the enabled models, so the parent knows what it can name.
 
 ## Limits and cancellation

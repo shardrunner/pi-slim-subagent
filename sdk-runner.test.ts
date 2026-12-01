@@ -11,7 +11,6 @@ import {
 	runSingleAgent as corerunSingleAgent,
 	selectTimeoutSeconds,
 	type SingleResult,
-	describeModelMismatch,
 } from "./sdk-orchestration-core.ts";
 import type { ChildModel } from "./models.ts";
 import { isForbiddenPiJsonModeArgv } from "./sdk-smoke.ts";
@@ -1862,7 +1861,6 @@ test("parallel keeps stable order, propagates timeout, and caps concurrency at f
 	const results = await runParallel({
 		tasks,
 		topLevelTimeoutSeconds: 30,
-		topLevelThinkingLevel: "xhigh",
 		cwd: "/parent",
 		sdkServices: {} as SdkRunnerServices,
 		runTask: async (request) => {
@@ -1884,7 +1882,7 @@ test("parallel keeps stable order, propagates timeout, and caps concurrency at f
 	for (const task of tasks) {
 		assert.equal(callByTask.get(task.task)?.cwd, "/parent");
 		assert.equal(callByTask.get(task.task)?.timeoutSeconds, task.timeoutSeconds ?? 30);
-		assert.equal(callByTask.get(task.task)?.thinkingLevel, task.thinkingLevel ?? "xhigh");
+		assert.equal(callByTask.get(task.task)?.thinkingLevel, task.thinkingLevel);
 	}
 });
 
@@ -1932,13 +1930,3 @@ function runParallel(...args: Parameters<typeof corerunParallel>): ReturnType<ty
 	args[0] = { ...args[0], scheduler: args[0].scheduler ?? new RunScheduler(4) };
 	return corerunParallel(...args);
 }
-
-test("reports a child that answered on a different model than requested", () => {
-	const base = { requestedModel: "claude-code/claude-haiku-5-5" } as SingleResult;
-	assert.equal(describeModelMismatch(base), undefined);
-	assert.equal(describeModelMismatch({ ...base, provider: "claude-code", model: "claude-haiku-5-5" }), undefined);
-	assert.equal(
-		describeModelMismatch({ ...base, provider: "anthropic", model: "claude-haiku-5-5" }),
-		"Subagent requested claude-code/claude-haiku-5-5 but ran on anthropic/claude-haiku-5-5.",
-	);
-});

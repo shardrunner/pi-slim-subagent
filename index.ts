@@ -15,7 +15,6 @@ import { Type } from "typebox";
 import { formatModelList, resolveChildModel, type ChildModel } from "./models.ts";
 import { createLazySdkRunnerServices } from "./sdk-runner.ts";
 import {
-	describeModelMismatch,
 	formatResultStatus,
 	getCurrentOutput,
 	isFailedResult,
@@ -227,10 +226,10 @@ export default function (pi: ExtensionAPI, sdkServices = createLazySdkRunnerServ
 	/** Validate every item, then check out the resumed sessions, so a bad call fails before anything runs. */
 	const prepare = (
 		items: readonly DispatchItem[],
-		models: readonly ChildModel[],
-		currentModel: ChildModel | undefined,
-		defaultModelName?: string,
+		ctx: ExtensionContext,
+		defaults: { model?: string; thinkingLevel?: SingleAgentRunRequest["thinkingLevel"] } = {},
 	): PreparedItem[] => {
+		const models = enabledModels(ctx);
 		const fresh = items.map((item) => {
 			if (item.resume !== undefined) {
 				if (item.model !== undefined || item.thinkingLevel !== undefined) {
@@ -240,17 +239,23 @@ export default function (pi: ExtensionAPI, sdkServices = createLazySdkRunnerServ
 				}
 				return undefined;
 			}
-			const name = item.model ?? defaultModelName;
-			const model = name === undefined ? currentModel : resolveChildModel(name, models);
+			const name = item.model ?? defaults.model;
+			const model: ChildModel | undefined = name === undefined ? ctx.model : resolveChildModel(name, models);
 			if (model === undefined) throw new Error("The parent has no current model; provide model");
-			return { model };
+			// Most specific first: this item, the call, then a :level suffix in enabledModels. Unset leaves it to pi settings.
+			const thinkingLevel =
+				item.thinkingLevel ??
+				defaults.thinkingLevel ??
+				ctx.scopedModels.find((scoped) => scoped.model.provider === model.provider && scoped.model.id === model.id)
+					?.thinkingLevel;
+			return { model, thinkingLevel };
 		});
 		const prepared: PreparedItem[] = [];
 		try {
 			items.forEach((item, index) => {
 				const { task, timeoutSeconds } = item;
 				const started = fresh[index];
-				if (started) prepared.push({ ...started, task, timeoutSeconds, thinkingLevel: item.thinkingLevel });
+				if (started) prepared.push({ ...started, task, timeoutSeconds });
 				else prepared.push({ ...sessions.checkout(item.resume!), task, timeoutSeconds, resumeId: item.resume });
 			});
 		} catch (error: unknown) {
@@ -399,16 +404,8 @@ export default function (pi: ExtensionAPI, sdkServices = createLazySdkRunnerServ
 					elapsedMs: performance.now() - startedAt,
 				});
 			const context = { cwd, sdkServices, runRegistry, signal };
-			// Shown to the user only: the parent cannot act on a provider or model substitution.
-			const warnOnModelMismatch = (results: readonly SingleResult[]): void => {
-				if (!ctx.hasUI) return;
-				for (const mismatch of new Set(results.map(describeModelMismatch))) {
-					if (mismatch !== undefined) ctx.ui.notify(mismatch, "warning");
-				}
-			};
-
 			if (params.tasks && params.tasks.length > 0) {
-				const tasks = prepare(params.tasks, enabledModels(ctx), ctx.model, params.model);
+				const tasks = prepare(params.tasks, ctx, params);
 				// Every child event redraws the whole batch, so sanitize each finished row only once.
 				const finishedRows = new WeakMap<SingleResult, SubagentResultDetails>();
 				const progressRow = (result: SingleResult): SubagentResultDetails => {
@@ -420,7 +417,6 @@ export default function (pi: ExtensionAPI, sdkServices = createLazySdkRunnerServ
 				const results = await runParallel({
 					...context,
 					tasks,
-					topLevelThinkingLevel: params.thinkingLevel,
 					topLevelTimeoutSeconds: params.timeoutSeconds,
 					onUpdate: onUpdate
 						? (currentResults) => {
@@ -439,7 +435,6 @@ export default function (pi: ExtensionAPI, sdkServices = createLazySdkRunnerServ
 						: undefined,
 				});
 				settleResumes(results, tasks);
-				warnOnModelMismatch(results);
 				return {
 					content: [{ type: "text", text: formatParallelHandoff(results) }],
 					isError: results.some(isFailedResult),
@@ -448,7 +443,7 @@ export default function (pi: ExtensionAPI, sdkServices = createLazySdkRunnerServ
 				};
 			}
 
-			const [single] = prepare([{ ...params, task: params.task! }], enabledModels(ctx), ctx.model);
+			const [single] = prepare([{ ...params, task: params.task! }], ctx);
 			const result = await runSingleAgent(
 				context,
 				single,
@@ -466,7 +461,6 @@ export default function (pi: ExtensionAPI, sdkServices = createLazySdkRunnerServ
 					: undefined,
 			);
 			settleResumes([result], [single]);
-			warnOnModelMismatch([result]);
 			return {
 				content: [{ type: "text", text: finalHandoffText(result) }],
 				isError: isFailedResult(result),
