@@ -584,7 +584,7 @@ export interface SdkTaskResult {
 	stopReason?: string;
 	errorMessage?: string;
 	cleanupError?: string;
-	/** Internal only. Unsettled work retains its scheduler slot and registry. */
+	/** Internal only. Unsettled work stays in the run registry until this resolves. */
 	settlement?: Promise<void>;
 	/** Internal only: the live child session, which the caller now owns. Usable once `settlement`, if any, resolves. */
 	session?: SessionLike;
@@ -1178,7 +1178,7 @@ export async function collectSdkTask(
 				for (const error of cancellation?.cleanupErrors ?? []) diagnose(error);
 			});
 			cleanupErrors.push(
-				"Child cleanup is still pending; its concurrency slot remains reserved. Restart Pi if it never settles.",
+				"Child cleanup is still pending; it stays listed in /agents until it settles. Restart Pi if it never does.",
 			);
 		}
 	}

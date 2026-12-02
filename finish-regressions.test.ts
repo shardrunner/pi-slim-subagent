@@ -1,7 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { RunScheduler } from "./scheduler.ts";
-import { getFinalOutput, runParallel } from "./sdk-orchestration-core.ts";
+import { getFinalOutput, runSingleAgent } from "./sdk-orchestration-core.ts";
 import {
 	collectSdkTask,
 	createEmptyUsage,
@@ -14,53 +13,44 @@ import type { ModelRuntime } from "@earendil-works/pi-coding-agent";
 
 const model = { provider: "test", id: "test" };
 
-test("a batch returns failures instead of waiting behind quarantined capacity", async () => {
-	const controller = new AbortController();
-	const scheduler = new RunScheduler(4);
+test("timed-out work stays listed until it actually settles", async () => {
 	let settle!: () => void;
 	const settlement = new Promise<void>((resolve) => {
 		settle = resolve;
 	});
-	let started = 0;
-	const watchdog = setTimeout(() => controller.abort(), 1000);
-	try {
-		const results = await runParallel({
+	let finished = 0;
+	const result = await runSingleAgent(
+		{
 			cwd: "/tmp",
-			scheduler,
-			signal: controller.signal,
 			sdkServices: { modelRuntime: {} as ModelRuntime },
-			tasks: Array.from({ length: 8 }, () => ({ model, task: "test" })),
-			runTask: async () => {
-				started++;
-				return {
-					exitCode: 1,
-					messages: [],
-					trace: [],
-					usage: createEmptyUsage(),
-					timedOut: true,
-					aborted: false,
-					stopReason: "timeout",
-					settlement,
-					timing: { setupMs: 0, totalMs: 0, timedOut: true },
-				};
+			runRegistry: {
+				start: () => ({
+					runId: "test",
+					observeEvent: () => {},
+					appendOutput: () => {},
+					finish: () => {
+						finished++;
+					},
+				}),
 			},
-		});
-		assert.equal(controller.signal.aborted, false, "batch depended on external cancellation to finish");
-		assert.equal(started, 4);
-		assert.equal(results.length, 8);
-		for (const result of results.slice(4)) {
-			assert.equal(result.state, "failed");
-			assert.match(result.errorMessage!, /quarantined/);
-		}
-		await assert.rejects(scheduler.acquire(), /quarantined/);
-	} finally {
-		clearTimeout(watchdog);
-		controller.abort();
-		settle();
-		await settlement;
-	}
-	const release = await scheduler.acquire();
-	release();
+			runTask: async () => ({
+				exitCode: 1,
+				messages: [],
+				trace: [],
+				usage: createEmptyUsage(),
+				timedOut: true,
+				aborted: false,
+				settlement,
+				timing: { setupMs: 0, totalMs: 0, timedOut: true },
+			}),
+		},
+		{ model, task: "test" },
+	);
+	assert.equal(result.state, "failed");
+	assert.equal(finished, 0);
+	settle();
+	await settlement;
+	assert.equal(finished, 1);
 });
 
 test("multipart final text has one aggregate bound and always marks omitted text", () => {

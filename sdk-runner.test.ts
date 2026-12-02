@@ -1,4 +1,3 @@
-import { RunScheduler } from "./scheduler.ts";
 import { ActiveRunRegistry } from "./run-registry.ts";
 import { mkdtempSync, mkdirSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import * as os from "node:os";
@@ -8,8 +7,8 @@ import test from "node:test";
 import {
 	formatResultStatus,
 	formatTimingFooter,
-	runParallel as corerunParallel,
-	runSingleAgent as corerunSingleAgent,
+	runParallel,
+	runSingleAgent,
 	selectTimeoutSeconds,
 	type SingleResult,
 } from "./sdk-orchestration-core.ts";
@@ -1981,7 +1980,7 @@ test("adapts a throwing runner for every parallel result in stable order", async
 	assert.ok(results.every((result) => result.exitCode === 1 && result.stopReason === "error"));
 });
 
-test("parallel keeps stable order, propagates timeout, and caps concurrency at four", async () => {
+test("parallel keeps stable order, propagates timeout, and starts every task at once", async () => {
 	const tasks = Array.from({ length: 8 }, (_, index) => ({
 		model: childModel(`agent-${index}`),
 		task: `task-${index}`,
@@ -2005,7 +2004,7 @@ test("parallel keeps stable order, propagates timeout, and caps concurrency at f
 		},
 	});
 
-	assert.equal(maximumActive, 4);
+	assert.equal(maximumActive, tasks.length);
 	assert.deepEqual(
 		results.map((result) => (result.messages[0] as any).content[0].text),
 		tasks.map((task) => task.task),
@@ -2085,12 +2084,3 @@ test("cancelling one run stops only that child of a parallel batch", async () =>
 	assert.equal(finished.state, "succeeded");
 	assert.deepEqual(registry.list(), []);
 });
-
-function runSingleAgent(...args: Parameters<typeof corerunSingleAgent>): ReturnType<typeof corerunSingleAgent> {
-	args[0] = { ...args[0], scheduler: args[0].scheduler ?? new RunScheduler(4) };
-	return corerunSingleAgent(...args);
-}
-function runParallel(...args: Parameters<typeof corerunParallel>): ReturnType<typeof corerunParallel> {
-	args[0] = { ...args[0], scheduler: args[0].scheduler ?? new RunScheduler(4) };
-	return corerunParallel(...args);
-}

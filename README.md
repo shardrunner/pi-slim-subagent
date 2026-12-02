@@ -23,8 +23,7 @@ sandbox.
   the main session's current model.
 - **Small footprint in the main context:** one tool with a single `tasks` parameter and
   a short description, with no agent catalogue or loader step.
-- **Single and parallel runs**, with at most 4 subagents running at once across the
-  whole Pi instance.
+- **Single and parallel runs**; every task in a batch starts at once.
 - **Resume by id:** the result of a subagent that started carries its id, and a later task can continue
   that subagent with its context for up to an hour.
 - **Size-limited handoffs** so subagent output can't flood the main context. Text that
@@ -33,8 +32,8 @@ sandbox.
   main one, with its thinking, tool calls and live tool output.
 - **Stuck subagents report back:** a subagent that runs too long or goes quiet is
   interrupted and asked for a status report, which the main agent gets as its result.
-- **Cooperative cancellation and recovery:** work that hasn't finished keeps its slot
-  instead of quietly freeing it.
+- **Cooperative cancellation and recovery:** work that hasn't finished stays listed in
+  `/agents` instead of quietly disappearing.
 
 ## Installation
 
@@ -187,7 +186,6 @@ Anything role-specific belongs in the task, or in a file the task points to.
 
 | Limit                      | Value                                                                                                                               |
 | -------------------------- | ----------------------------------------------------------------------------------------------------------------------------------- |
-| Subagents running at once  | 4, shared by single and parallel runs in one Pi instance                                                                            |
 | Task time limit            | 55 min, including SDK setup. Fixed; the model cannot change it                                                                      |
 | Stall limit                | 20 min without any event from the subagent (model output, tool start, tool output)                                                  |
 | Status report              | 2 min for an interrupted subagent to write it                                                                                       |
@@ -196,10 +194,9 @@ Anything role-specific belongs in the task, or in a file the task points to.
 | Messages kept per subagent | Up to 32 messages / 64 KiB                                                                                                          |
 | Run tail                   | 32 KiB / 200 lines in memory                                                                                                        |
 
-There is no limit on the number of tasks in a parallel run; the rest wait in the queue.
-Queued tasks can be cancelled, and time spent waiting in the queue doesn't count toward
-the timeout. These limits apply per Pi instance; they are not a machine-wide quota or a
-spending cap.
+There is no limit on the number of tasks in a parallel run, and no limit on how many run
+at once: every task starts immediately. These limits apply per Pi instance; they are not
+a machine-wide quota or a spending cap.
 
 A subagent that passes the time limit or the stall limit is interrupted and asked, in
 the same session, to stop and report what is done, what is not, and which files it
@@ -210,7 +207,7 @@ nothing for 20 minutes counts as stalled.
 
 Cancellation is **cooperative**. On a timeout or when you abort, the extension asks the
 SDK to stop and waits briefly (up to two 2-second waits). If the work still hasn't
-finished, the tool reports a failure but keeps the slot and run tracking until the work
+finished, the tool reports a failure but keeps tracking the run in `/agents` until the work
 actually ends. It can't kill an unresponsive provider, a shell child process or a
 blocked event loop. Restart Pi, check for leftover processes and look at the working
 tree before retrying. Use process or container isolation if you need hard termination.
@@ -249,7 +246,6 @@ and look for leftover processes. Don't reload to get around running work.
 | Authentication failure                 | Use a model authenticated in Pi. Credentials that exist only at runtime, such as `--api-key`, don't carry over.  |
 | Custom tool unavailable                | Subagents only get built-in tools.                                                                               |
 | Project trust rejection                | Subagents load project settings and context files, so a project with `.pi` resources must be trusted in Pi.      |
-| All slots blocked after a timeout      | Unfinished work still holds every slot. Check `/agents`; see cancellation above.                                 |
 | Setup keeps failing                    | Setup failures are cached. Fix the configuration, then reload once old work has stopped.                         |
 
 ## Development

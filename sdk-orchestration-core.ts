@@ -1,4 +1,3 @@
-import { sharedScheduler, type RunScheduler, type RunSlot } from "./scheduler.ts";
 import type { ResumableSession } from "./resumable-sessions.ts";
 import { modelReference, type ChildModel, type ThinkingLevel } from "./models.ts";
 import {
@@ -20,7 +19,6 @@ import {
 	type SdkRunnerServicesSource,
 } from "./sdk-runner.ts";
 
-export const MAX_CONCURRENCY = 4;
 export type RunState = "queued" | "running" | "succeeded" | "failed" | "cancelled";
 
 export interface SingleResult {
@@ -48,7 +46,7 @@ export interface SingleResult {
 	timing: SdkTiming;
 	/** The child's thinking level: the requested one until the session reports its live level. */
 	thinkingLevel?: ThinkingLevel;
-	/** Wall-clock (`Date.now()`) time the child started running, after any wait for a slot. */
+	/** Wall-clock (`Date.now()`) time the child started running. */
 	startedAt?: number;
 	/** Wall-clock (`Date.now()`) time the child's latest turn ended. */
 	lastTurnAt?: number;
@@ -102,7 +100,6 @@ export interface OrchestrationContext {
 	signal?: AbortSignal;
 	runTask?: SdkTaskRunner;
 	runRegistry?: SubagentRunRegistry;
-	scheduler?: RunScheduler;
 	/** Overrides of the fixed stall and status-report limits, for tests. */
 	stallSeconds?: number;
 	reportSeconds?: number;
@@ -230,11 +227,9 @@ export async function runSingleAgent(
 		return adapted;
 	};
 
-	let release: RunSlot | undefined;
 	let settlement: Promise<void> | undefined;
 	try {
-		release = await (context.scheduler ?? sharedScheduler).acquire(context.signal);
-		if (context.signal?.aborted) throw new Error("Subagent was aborted while queued");
+		if (context.signal?.aborted) throw new Error("Subagent was aborted before it started");
 		currentResult.startedAt = Date.now();
 		// A resumed session keeps the level it started with; the runner reports the live level once known.
 		const thinkingLevel = request.session === undefined ? request.thinkingLevel : undefined;
@@ -275,7 +270,6 @@ export async function runSingleAgent(
 					)
 				: await runSdkTask(taskRequest, context.sdkServices, onTaskUpdate);
 			settlement = result.settlement;
-			if (settlement) release.quarantine();
 			const finished = withClock(adaptSdkResult(model, request.task, timeoutSeconds, result));
 			// The parent model should not mistake an operator's cancel for a timeout or a crash.
 			if (finished.aborted && activeRun?.signal?.aborted && !context.signal?.aborted) {
@@ -304,34 +298,7 @@ export async function runSingleAgent(
 			failed.stopReason = "aborted";
 		}
 		return failed;
-	} finally {
-		if (settlement)
-			void settlement.then(
-				() => release?.(),
-				() => release?.(),
-			);
-		else release?.();
 	}
-}
-
-async function mapWithConcurrencyLimit<TIn, TOut>(
-	items: readonly TIn[],
-	concurrency: number,
-	fn: (item: TIn, index: number) => Promise<TOut>,
-): Promise<TOut[]> {
-	if (items.length === 0) return [];
-	const limit = Math.max(1, Math.min(concurrency, items.length));
-	const results: TOut[] = new Array(items.length);
-	let nextIndex = 0;
-	const workers = new Array(limit).fill(null).map(async () => {
-		while (true) {
-			const current = nextIndex++;
-			if (current >= items.length) return;
-			results[current] = await fn(items[current], current);
-		}
-	});
-	await Promise.all(workers);
-	return results;
 }
 
 function placeholderResult(item: SingleAgentRunRequest, timeoutSeconds: number): SingleResult {
@@ -357,26 +324,29 @@ export async function runParallel(options: ParallelRunOptions): Promise<SingleRe
 	);
 	const emit = () => options.onUpdate?.([...allResults]);
 
-	return mapWithConcurrencyLimit(options.tasks, MAX_CONCURRENCY, async (item, index) => {
-		const result = await runSingleAgent(
-			options,
-			{
-				model: item.model,
-				task: item.task,
-				session: item.session,
-				transcriptFile: item.transcriptFile,
-				thinkingLevel: item.thinkingLevel,
-				timeoutSeconds: allResults[index].timeoutSeconds,
-			},
-			(current) => {
-				allResults[index] = current;
-				emit();
-			},
-		);
-		allResults[index] = result;
-		emit();
-		return result;
-	});
+	// Every task starts at once; there is no concurrency limit.
+	return Promise.all(
+		options.tasks.map(async (item, index) => {
+			const result = await runSingleAgent(
+				options,
+				{
+					model: item.model,
+					task: item.task,
+					session: item.session,
+					transcriptFile: item.transcriptFile,
+					thinkingLevel: item.thinkingLevel,
+					timeoutSeconds: allResults[index].timeoutSeconds,
+				},
+				(current) => {
+					allResults[index] = current;
+					emit();
+				},
+			);
+			allResults[index] = result;
+			emit();
+			return result;
+		}),
+	);
 }
 
 function formatSeconds(milliseconds: number): string {
