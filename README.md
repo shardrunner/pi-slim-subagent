@@ -25,7 +25,7 @@ sandbox.
   a short description, with no agent catalogue or loader step.
 - **Single and parallel runs**; every task in a batch starts at once.
 - **Resume by id:** the result of a subagent that started carries its id, and a later task can continue
-  that subagent with its context for up to an hour.
+  that subagent with its context for up to 55 minutes.
 - **Size-limited handoffs** so subagent output can't flood the main context. Text that
   is cut is saved in full to a file named in the output.
 - **Watch, steer and cancel a running subagent:** `/agents` opens its thread over the
@@ -142,7 +142,7 @@ context:
 - A resumed subagent keeps its model and thinking level. Passing `thinkingLevel` or a
   different `model` with `resume` is rejected; naming the model it already runs on is
   accepted.
-- Subagent sessions are live objects in the Pi process. An id stops working one hour after the
+- Subagent sessions are live objects in the Pi process. An id stops working 55 minutes after the
   subagent's last use, and after `/reload`, `/new`, `/resume`, `/fork` or a Pi restart.
 - A subagent that failed, timed out or was aborted can still be resumed, for example to
   ask what it had found. One that is still running, or still stopping after a timeout
@@ -223,8 +223,8 @@ tree before retrying. Use process or container isolation if you need hard termin
   instruction to the model, not a restriction.
 - Tool traces in the main session record which tools ran and the command or path they
   were called with. The `/agents` thread shows everything, from memory only.
-- Active runs and resumable sessions are held in memory, and sessions are dropped an
-  hour after their last use. Each subagent also writes its transcript, with full tool
+- Active runs and resumable sessions are held in memory, and sessions are dropped 55
+  minutes after their last use. Each subagent also writes its transcript, with full tool
   payloads and model reasoning, to `<tmpdir>/pi-subagent-transcripts-*/<id>.jsonl`
   (directory `0700`), so the main agent can search it; each result names the path. The file is deleted with the
   session, and the directory when the Pi session ends; a Pi that is killed leaves it

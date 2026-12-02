@@ -4,7 +4,7 @@ import { join } from "node:path";
 import type { ChildModel } from "./models.ts";
 import type { SessionLike } from "./sdk-runner-core.ts";
 
-export const RESUMABLE_SESSION_TTL_MS = 60 * 60 * 1000;
+export const RESUMABLE_SESSION_TTL_MS = 55 * 60 * 1000;
 
 export interface ResumableSession {
 	model: ChildModel;
@@ -56,7 +56,7 @@ export class ResumableSessions {
 		const idle = this.#idle.get(id);
 		if (!idle) {
 			throw new Error(
-				`Unknown subagent id "${id}". Subagents can be resumed only from the session that started them, within one hour of their last use, and not after a reload.`,
+				`Unknown subagent id "${id}". Subagents can be resumed only from the session that started them, within 55 minutes of their last use, and not after a reload.`,
 			);
 		}
 		clearTimeout(idle.timer);

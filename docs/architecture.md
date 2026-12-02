@@ -19,7 +19,7 @@ Pi parent session
             ▼
      SDK child session
        ├─ new: session with a transcript file in a temp directory
-       ├─ resume: the same live session, held for one hour
+       ├─ resume: the same live session, held for 55 minutes
        └─ no child extensions or skills
             │
             ▼
@@ -46,7 +46,7 @@ The trade-off is weaker failure isolation. A blocked event loop or uncooperative
 | `sdk-orchestration-core.ts` | Single and parallel dispatch; explicit run states; usage adaptation                       |
 | `sdk-runner.ts`             | SDK construction, shared services, prompting a resumed session                            |
 | `sdk-runner-core.ts`        | Event collection, cancellation, retention and text bounds                                 |
-| `resumable-sessions.ts`     | Live child sessions by id, one-hour expiry, disposal on shutdown                          |
+| `resumable-sessions.ts`     | Live child sessions by id, 55-minute expiry, disposal on shutdown                         |
 | `run-registry.ts`           | Instance-local in-memory run snapshots, bounded tails, per-run cancel signal              |
 | `thread-view.ts`            | Full-screen view of one running child session, with steering input                        |
 | `handoffs.ts`               | Handoff bounding, spill files, parallel output allocation                                 |
@@ -72,7 +72,7 @@ The collector never disposes a child session; it returns it to the caller. Once 
 
 - **Check-out is exclusive.** A session is out of the store while it runs, so a second resume of the same id fails. All resumed ids in a call are checked out before anything runs; if one is rejected, the others are put back.
 - **Settled means resumable.** Failed, timed-out and aborted runs keep their session. A run whose prompt or abort does not settle within the cleanup grace period still returns its id, reserved as running; the session is stored when cleanup actually completes.
-- **Expiry is a timer.** A session is disposed one hour after its last use, matching a long prompt-cache lifetime, and all of them on `session_shutdown`. The instance belongs to one parent session, so ids never resolve across sessions.
+- **Expiry is a timer.** A session is disposed 55 minutes after its last use, inside a one-hour prompt-cache lifetime, and all of them on `session_shutdown`. The instance belongs to one parent session, so ids never resolve across sessions.
 - **Resume is in memory only.** The transcript file is not used to restore a session, and there is no record or lock on disk to validate. Filesystem effects of a child are never reverted.
 
 ## Boundaries and observability

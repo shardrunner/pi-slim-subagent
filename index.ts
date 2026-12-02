@@ -362,7 +362,7 @@ export default function (pi: ExtensionAPI, sdkServices = createLazySdkRunnerServ
 		description: [
 			"Delegate focused, self-contained tasks to subagents; several tasks run in parallel.",
 			"Do not run expensive operations such as builds in parallel.",
-			"To continue a subagent with its context, pass the id from its result as resume with only a new task, within an hour of its last use.",
+			"To continue a subagent with its context, pass the id from its result as resume with only a new task, within 55 minutes of its last use.",
 			"Omit optional parameters to use their defaults.",
 		].join(" "),
 		parameters: SubagentParams,
