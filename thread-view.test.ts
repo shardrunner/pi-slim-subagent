@@ -23,6 +23,15 @@ class ChildSession implements SessionLike {
 	async steer(text: string): Promise<void> {
 		this.steered.push(text);
 	}
+	/** Like pi's session: steered text waits here until the current tool calls finish. */
+	getSteeringMessages(): readonly string[] {
+		return this.steered.filter((text) => !this.messages.some((m) => m.role === "user" && m.content === text));
+	}
+	deliver(text: string): void {
+		const message = { role: "user", content: text };
+		this.messages.push(message);
+		this.emit({ type: "message_start", message });
+	}
 	async prompt(): Promise<void> {}
 	async abort(): Promise<void> {}
 	dispose(): void {}
@@ -193,6 +202,23 @@ test("typed text steers the child, ctrl+x twice cancels only it, and escape retu
 	view.handleInput(ESCAPE);
 	assert.equal(closed(), 1);
 	view.dispose();
+});
+
+test("a steered message stays visible as queued, after reopening too, until the child takes it", () => {
+	const registry = new ActiveRunRegistry();
+	const { run, session } = startRun(registry, "slow task");
+	const first = open(registry, run.runId);
+	for (const key of "use the mock clock") first.view.handleInput(key);
+	first.view.handleInput("\r");
+	first.view.handleInput(ESCAPE);
+	first.view.dispose();
+
+	const reopened = open(registry, run.runId);
+	assert.match(reopened.screen(), /Steering: use the mock clock/);
+	session.deliver("use the mock clock");
+	assert.doesNotMatch(reopened.screen(), /Steering:/);
+	assert.equal(reopened.screen().split("use the mock clock").length, 2, "delivered, it is drawn once, in the thread");
+	reopened.view.dispose();
 });
 
 test("scrolls back through a long thread and follows new output again at the end", () => {

@@ -24,12 +24,18 @@ interface ThreadSession extends SessionLike {
 	readonly messages: readonly AgentMessage[];
 	readonly isStreaming: boolean;
 	steer(text: string): Promise<unknown>;
+	/** Steered text the child has not taken yet; it takes it once its current tool calls finish. */
+	getSteeringMessages(): readonly string[];
 	getToolDefinition?(name: string): ToolDefinition | undefined;
 }
 
 function isThreadSession(session: SessionLike | undefined): session is ThreadSession {
 	const candidate = session as Partial<ThreadSession> | undefined;
-	return Array.isArray(candidate?.messages) && typeof candidate?.steer === "function";
+	return (
+		Array.isArray(candidate?.messages) &&
+		typeof candidate?.steer === "function" &&
+		typeof candidate?.getSteeringMessages === "function"
+	);
 }
 
 export interface ThreadViewOptions {
@@ -155,8 +161,14 @@ export class ThreadView implements Component, Focusable {
 		];
 		this.#bodyHeight = Math.max(1, rows - header.length - footer.length);
 
+		// Queued steering lives in the session, not the thread, so it survives closing and reopening this view.
+		const queued = this.#session?.getSteeringMessages() ?? [];
 		const transcript = this.#session
-			? this.#transcript.render(width)
+			? [
+					...this.#transcript.render(width),
+					...(queued.length > 0 ? [""] : []),
+					...queued.map((text) => theme.fg("dim", ` Steering: ${text}`)),
+				]
 			: [theme.fg("muted", this.#run ? "(starting: no session yet)" : "(this subagent has finished)")];
 		this.#maxTop = Math.max(0, transcript.length - this.#bodyHeight);
 		const top = Math.min(this.#scrollTop ?? this.#maxTop, this.#maxTop);
@@ -381,7 +393,7 @@ export class ThreadView implements Component, Focusable {
 		else if (!session.isStreaming) this.#notice = "Not sent: the subagent is between turns. Try again in a moment.";
 		else {
 			this.#input.setValue("");
-			this.#notice = "Queued; delivered when the current tool calls finish.";
+			this.#notice = "Queued; shown below the thread until the current tool calls finish.";
 			steer(message).catch((error: unknown) => {
 				this.#notice = `Not sent: ${error instanceof Error ? error.message : String(error)}`;
 				this.#options.tui.requestRender();
