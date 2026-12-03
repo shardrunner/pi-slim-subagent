@@ -1,6 +1,7 @@
 import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
+import type { Usage } from "@earendil-works/pi-ai";
 import type { PromptOptions } from "@earendil-works/pi-coding-agent";
 import { isThinkingLevel, type ChildModel, type ThinkingLevel } from "./models.ts";
 
@@ -149,21 +150,6 @@ export interface UsageStats {
 	turns: number;
 }
 
-export interface NestedModelUsage {
-	input: number;
-	output: number;
-	cacheRead: number;
-	cacheWrite: number;
-	totalTokens: number;
-	cost: {
-		input: number;
-		output: number;
-		cacheRead: number;
-		cacheWrite: number;
-		total: number;
-	};
-}
-
 export const FINAL_HANDOFF_MAX_BYTES = 24 * 1024;
 export const COMBINED_HANDOFF_MAX_BYTES = 50 * 1024;
 export function createEmptyUsage(): UsageStats {
@@ -179,35 +165,6 @@ export function createEmptyUsage(): UsageStats {
 		costCacheWrite: 0,
 		contextTokens: 0,
 		turns: 0,
-	};
-}
-
-export function aggregateNestedUsage(usages: readonly UsageStats[]): NestedModelUsage {
-	const total = createEmptyUsage();
-	for (const usage of usages) {
-		total.input += usage.input;
-		total.output += usage.output;
-		total.cacheRead += usage.cacheRead;
-		total.cacheWrite += usage.cacheWrite;
-		total.cost += usage.cost;
-		total.costInput += usage.costInput;
-		total.costOutput += usage.costOutput;
-		total.costCacheRead += usage.costCacheRead;
-		total.costCacheWrite += usage.costCacheWrite;
-	}
-	return {
-		input: total.input,
-		output: total.output,
-		cacheRead: total.cacheRead,
-		cacheWrite: total.cacheWrite,
-		totalTokens: total.input + total.output + total.cacheRead + total.cacheWrite,
-		cost: {
-			input: total.costInput,
-			output: total.costOutput,
-			cacheRead: total.costCacheRead,
-			cacheWrite: total.costCacheWrite,
-			total: total.cost,
-		},
 	};
 }
 
@@ -385,6 +342,62 @@ export interface SdkTaskRequest {
 	transcriptFile?: string;
 	/** Internal only: an existing child session to prompt again instead of creating one. */
 	session?: SessionLike;
+	/**
+	 * Called with everything a new child session bills, for as long as the session lives: across resumes, and
+	 * for turns that finish after a timeout or abort returned. A resumed session keeps the callback it was
+	 * created with; this one is then ignored.
+	 */
+	onUsage?: UsageCallback;
+}
+
+/** Model usage a child billed, in the form `pi.appendUsage()` takes. */
+export interface UsageRecord {
+	provider: string;
+	model: string;
+	usage: Usage;
+}
+
+export type UsageCallback = (record: UsageRecord) => void;
+
+const isRecord = (value: unknown): value is Record<string, unknown> => typeof value === "object" && value !== null;
+
+/**
+ * What one child session event bills, counted as pi counts a session's own usage: an assistant reply, a
+ * compaction summary (run on the child's model), or a usage entry such as cache warming.
+ */
+export function billedUsage(event: AgentSessionEvent, model: ChildModel): UsageRecord | undefined {
+	if (event.type === "message_end" && isRecord(event.message) && event.message.role === "assistant") {
+		const { provider, model: id, responseModel, usage } = event.message;
+		if (typeof provider !== "string" || typeof id !== "string" || !isRecord(usage)) return undefined;
+		return {
+			provider,
+			model: typeof responseModel === "string" ? responseModel : id,
+			usage: usage as unknown as Usage,
+		};
+	}
+	if (event.type === "compaction_end" && isRecord(event.result) && isRecord(event.result.usage)) {
+		return { provider: model.provider, model: model.id, usage: event.result.usage as unknown as Usage };
+	}
+	if (event.type === "entry_appended" && isRecord(event.entry) && event.entry.type === "usage") {
+		const { provider, model: id, usage } = event.entry;
+		if (typeof provider !== "string" || typeof id !== "string" || !isRecord(usage)) return undefined;
+		return { provider, model: id, usage: usage as unknown as Usage };
+	}
+	return undefined;
+}
+
+/** Report everything `session` bills to `onUsage` until it is disposed. */
+export function subscribeUsage(session: SessionLike, model: ChildModel, onUsage: UsageCallback): void {
+	session.subscribe((event) => {
+		const record = billedUsage(event, model);
+		if (record === undefined) return;
+		try {
+			onUsage(record);
+		} catch (error: unknown) {
+			// A child event listener must not throw into the child's run.
+			console.error(`[subagent] Recording child usage failed: ${errorText(error)}`);
+		}
+	});
 }
 
 export type SdkCancellationCause = "aborted" | "timedOut" | "stalled";

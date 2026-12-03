@@ -11,6 +11,7 @@ import {
 	type SdkTaskUpdateCallback,
 	type SessionLike,
 	type SdkTiming,
+	type UsageCallback,
 } from "./sdk-runner-core.ts";
 import {
 	preferCurrentStreamingText,
@@ -75,6 +76,8 @@ export interface SingleAgentRunRequest {
 	transcriptFile?: string;
 	/** Internal only: a live child session to prompt again; `model` is the one it started with. */
 	session?: SessionLike;
+	/** Receives what a new child session bills; see SdkTaskRequest. */
+	onUsage?: UsageCallback;
 }
 
 export type SdkServicesSource = SdkRunnerServicesSource;
@@ -253,7 +256,9 @@ export async function runSingleAgent(
 					activeRun?.signal === undefined
 						? context.signal
 						: AbortSignal.any([activeRun.signal, ...(context.signal ? [context.signal] : [])]),
-				...(request.session === undefined ? { transcriptFile: request.transcriptFile } : { session: request.session }),
+				...(request.session === undefined
+					? { transcriptFile: request.transcriptFile, onUsage: request.onUsage }
+					: { session: request.session }),
 				...(activeRun === undefined ? {} : { observer: activeRun }),
 			};
 			const onTaskUpdate = (update: SdkTaskUpdate) => {

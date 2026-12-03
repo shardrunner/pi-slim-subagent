@@ -77,7 +77,8 @@ The collector never disposes a child session; it returns it to the caller. Once 
 
 ## Boundaries and observability
 
-- The `subagent` tool is active by default and uses `model-only` exposure: nested calls through `ctx.executeTool()` (including codemode scripts) are unavailable. Dispatch results mark failure with native `isError` while preserving bounded details and usage.
+- The `subagent` tool is active by default and uses `model-only` exposure: nested calls through `ctx.executeTool()` (including codemode scripts) are unavailable. Dispatch results mark failure with native `isError` while preserving bounded details.
+- Usage is not reported on the tool result. Each new child session is subscribed once, for its lifetime, and every reply, compaction summary and usage entry (cache warming) it bills is added to the parent session with `pi.appendUsage()` under the child's model. Billing therefore covers resumes, status reports and turns that finish after the dispatch returned, and the footer updates while children run. A counter bumped on `session_shutdown` keeps a child that outlives its parent session from billing the next one.
 - Lifecycle state is explicit, not inferred from a partially populated exit code.
 - Parallel handoffs reserve status for every agent before distributing output space. A verbose early result cannot erase a later failure.
 - Handoff bounds are lossless for completed messages. Text cut from a final handoff is written to a temp file named in the truncation marker; only a reply interrupted mid-stream, or a failed write, is cut without one. A parallel batch over its combined budget shrinks only its largest results; smaller ones stay whole.

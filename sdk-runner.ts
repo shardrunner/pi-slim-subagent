@@ -12,6 +12,7 @@ import {
 	disableSkills,
 	normalizeStallSeconds,
 	normalizeTimeoutSeconds,
+	subscribeUsage,
 } from "./sdk-runner-core.ts";
 import { modelReference } from "./models.ts";
 import type {
@@ -308,7 +309,9 @@ async function runSdkTaskImpl(
 			? Promise.resolve(resumedSession)
 			: Promise.resolve().then(async () => {
 					const resolvedServices = await resolveServiceSource(services);
-					return (options.createSession ?? createSdkSession)(request, resolvedServices);
+					const session = await (options.createSession ?? createSdkSession)(request, resolvedServices);
+					if (request.onUsage) subscribeUsage(session, request.model, request.onUsage);
+					return session;
 				});
 	// A resumed session needs no setup, so it must not race (and be disposed by) a cancellation.
 	const setupOutcome =

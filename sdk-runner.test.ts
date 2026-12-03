@@ -15,7 +15,7 @@ import {
 import type { ChildModel } from "./models.ts";
 import { isForbiddenPiJsonModeArgv } from "./sdk-smoke.ts";
 import {
-	aggregateNestedUsage,
+	billedUsage,
 	boundText,
 	collectSdkTask,
 	createEmptyUsage,
@@ -82,45 +82,46 @@ test("bounds text by aggregate UTF-8 byte and line budgets", () => {
 	assert.equal(boundedByLines.endsWith("[Output truncated.]"), true);
 });
 
-test("aggregates nested model usage in Pi's standard usage shape", () => {
-	assert.deepEqual(
-		aggregateNestedUsage([
-			{
-				input: 10,
-				output: 4,
-				cacheRead: 3,
-				cacheWrite: 2,
-				cost: 0.5,
-				costInput: 0.125,
-				costOutput: 0.25,
-				costCacheRead: 0.0625,
-				costCacheWrite: 0.0625,
-				contextTokens: 19,
-				turns: 1,
-			},
-			{
-				input: 7,
-				output: 2,
-				cacheRead: 1,
-				cacheWrite: 0,
-				cost: 0.2,
-				costInput: 0.125,
-				costOutput: 0.0625,
-				costCacheRead: 0.0125,
-				costCacheWrite: 0,
-				contextTokens: 10,
-				turns: 1,
-			},
-		]),
-		{
-			input: 17,
-			output: 6,
-			cacheRead: 4,
-			cacheWrite: 2,
-			totalTokens: 29,
-			cost: { input: 0.25, output: 0.3125, cacheRead: 0.075, cacheWrite: 0.0625, total: 0.7 },
-		},
+test("bills what pi counts in a child session: replies, compaction summaries and usage entries", () => {
+	const usage = {
+		input: 10,
+		output: 4,
+		cacheRead: 3,
+		cacheWrite: 2,
+		totalTokens: 19,
+		cost: { input: 0.1, output: 0.2, cacheRead: 0.03, cacheWrite: 0.02, total: 0.35 },
+	};
+	const model = { provider: "router", id: "auto" } as never;
+	const reply = { role: "assistant", provider: "router", model: "auto", usage };
+	assert.deepEqual(billedUsage({ type: "message_end", message: reply }, model), {
+		provider: "router",
+		model: "auto",
+		usage,
+	});
+	// A router names the model that actually answered.
+	assert.equal(
+		billedUsage({ type: "message_end", message: { ...reply, responseModel: "claude" } }, model)?.model,
+		"claude",
 	);
+	assert.deepEqual(billedUsage({ type: "compaction_end", result: { summary: "s", usage } }, model), {
+		provider: "router",
+		model: "auto",
+		usage,
+	});
+	const warm = { type: "usage", kind: "cache_warm", provider: "router", model: "claude", usage };
+	assert.deepEqual(billedUsage({ type: "entry_appended", entry: warm }, model), {
+		provider: "router",
+		model: "claude",
+		usage,
+	});
+	for (const event of [
+		{ type: "message_end", message: { role: "user", content: "hi" } },
+		{ type: "message_end", message: { role: "toolResult", usage } },
+		{ type: "message_update", message: reply },
+		{ type: "compaction_end", result: undefined, aborted: true },
+		{ type: "entry_appended", entry: { type: "custom", data: {} } },
+	])
+		assert.equal(billedUsage(event, model), undefined);
 });
 
 test("retains assistant text and tool calls with their arguments, not thinking or provider metadata", () => {

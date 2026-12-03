@@ -37,7 +37,7 @@ sandbox.
 
 ## Installation
 
-Requires **Pi 1.7.0+** (`@earendil-works` packages) and **Node.js 24+** on Linux or macOS. The optional
+Requires **Pi 1.8.0+** (`@earendil-works` packages) and **Node.js 24+** on Linux or macOS. The optional
 process and benchmark diagnostics need Linux.
 
 ```sh
@@ -211,6 +211,16 @@ finished, the tool reports a failure but keeps tracking the run in `/agents` unt
 actually ends. It can't kill an unresponsive provider, a shell child process or a
 blocked event loop. Restart Pi, check for leftover processes and look at the working
 tree before retrying. Use process or container isolation if you need hard termination.
+
+### Cost
+
+Every reply, compaction summary and cache-warming request a subagent bills is added to
+the main session as soon as it happens, with `pi.appendUsage()` (kind `subagent`, note
+the subagent id). Pi's footer cost and session stats include it, and `/session` lists it
+under the subagent's own model rather than as tool usage. This also covers work that
+finishes after a timeout or abort returned, and a resumable subagent's cache warming
+between runs. Usage after the main session was replaced or Pi quit is not recorded. The
+tool's result row still shows each subagent's tokens and cost.
 
 ### Security and persistence
 

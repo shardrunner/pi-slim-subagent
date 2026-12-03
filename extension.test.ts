@@ -152,7 +152,9 @@ test(
 		const events = new Map<string, (...args: any[]) => any>();
 		const tools = new Map<string, ToolDefinition<any>>();
 		const commands = new Map<string, { handler: (args: string, ctx: any) => Promise<void> }>();
+		const billed: { note?: string }[] = [];
 		const pi = {
+			appendUsage: (record: { note?: string }) => billed.push(record),
 			on: (name: string, handler: (...args: any[]) => any) => events.set(name, handler),
 			registerTool: (tool: ToolDefinition<any>) => tools.set(tool.name, tool),
 			registerCommand: (name: string, command: { handler: (args: string, ctx: any) => Promise<void> }) =>
@@ -218,9 +220,13 @@ test(
 			const fresh = await invoke("subagent", { tasks: [{ model: "faux", task: "fresh task" }] });
 			assert.match(JSON.stringify(fresh.content), /fresh result/);
 			assert.equal(fresh.isError, false);
-			assert.ok(fresh.usage);
+			assert.equal(fresh.usage, undefined);
 			const freshId = (fresh.details as any).results[0].resumeId;
 			assert.match(freshId, /^[a-f0-9]{6}$/);
+			assert.deepEqual(
+				billed.map((record) => record.note),
+				[freshId],
+			);
 			// The result names the child's transcript, after the id.
 			const freshText = (fresh.content[0] as { text: string }).text;
 			const transcriptFile = new RegExp(`\\n\\n\\[Subagent id: ${freshId}; transcript: (\\S+)\\]$`).exec(freshText)![1];
@@ -248,6 +254,8 @@ test(
 			assert.match(JSON.stringify(resumed.content), /walnut/);
 			assert.equal((resumed.details as any).results[0].resumeId, id);
 			assert.equal((resumed.details as any).results[0].requestedModel, "offline/faux");
+			// A resumed child keeps billing under its id.
+			assert.equal(billed.filter((record) => record.note === id).length, 2);
 
 			// A parallel batch can mix a resumed subagent with a new one, and either can be resumed afterwards.
 			faux.setResponses([
@@ -576,7 +584,7 @@ test(
 				assert.ok(failure && failure.role === "toolResult");
 				assert.equal(failure.isError, true);
 				assert.equal((failure.details as any).results[0].state, "failed");
-				assert.ok(failure.usage);
+				assert.equal(failure.usage, undefined);
 				assert.match(JSON.stringify(failure.content), /Must not start a child/);
 			} finally {
 				session.dispose();
@@ -673,6 +681,99 @@ test(
 				session.dispose();
 			}
 		} finally {
+			rmSync(root, { recursive: true, force: true });
+		}
+	},
+);
+
+test(
+	"a child's usage is billed to the parent session by model as it happens, not on the tool result",
+	{ timeout: 15_000 },
+	async () => {
+		const root = mkdtempSync(join(tmpdir(), "subagent-usage-"));
+		const old = {
+			PI_CODING_AGENT_DIR: process.env.PI_CODING_AGENT_DIR,
+			HOME: process.env.HOME,
+			PI_OFFLINE: process.env.PI_OFFLINE,
+		};
+		Object.assign(process.env, { PI_CODING_AGENT_DIR: root, HOME: root, PI_OFFLINE: "1" });
+		try {
+			const modelRuntime = await ModelRuntime.create({
+				credentials: new InMemoryCredentialStore(),
+				modelsPath: null,
+				modelsStorePath: join(root, "models-store.json"),
+				allowModelNetwork: false,
+				refreshOnCreate: false,
+			});
+			const faux = fauxProvider({ provider: "usage-test", tokensPerSecond: Infinity });
+			modelRuntime.registerNativeProvider(faux.provider);
+			const settingsManager = SettingsManager.inMemory({ compaction: { enabled: false } });
+			const loader = new DefaultResourceLoader({
+				cwd: root,
+				agentDir: root,
+				settingsManager,
+				noExtensions: true,
+				noSkills: true,
+				extensionFactories: [(pi) => register(pi, async () => ({ modelRuntime }))],
+			});
+			await loader.reload();
+			const { session } = await createAgentSession({
+				cwd: root,
+				agentDir: root,
+				modelRuntime,
+				model: faux.getModel(),
+				resourceLoader: loader,
+				settingsManager,
+				sessionManager: SessionManager.inMemory(root),
+			});
+			try {
+				await session.bindExtensions({});
+				faux.setResponses([
+					fauxAssistantMessage([
+						{ type: "toolCall", id: "s", name: "subagent", arguments: { tasks: [{ task: "child task" }] } },
+					]),
+					fauxAssistantMessage([{ type: "toolCall", id: "r", name: "read", arguments: { path: "missing.txt" } }]),
+					fauxAssistantMessage("child done"),
+					fauxAssistantMessage("parent done"),
+				]);
+				await session.prompt("delegate");
+				const entries = session.sessionManager.getEntries();
+				const usage = entries.flatMap((entry) => (entry.type === "usage" ? [entry] : []));
+				const toolResult = entries.find(
+					(entry) =>
+						entry.type === "message" && entry.message.role === "toolResult" && entry.message.toolName === "subagent",
+				);
+				assert.ok(toolResult?.type === "message" && toolResult.message.role === "toolResult");
+				assert.equal(toolResult.message.usage, undefined);
+				const id = /\[Subagent id: ([a-f0-9]{6})/.exec(JSON.stringify(toolResult.message.content))![1];
+				// One entry per child reply, attributed to the child's model and named by its id.
+				assert.deepEqual(
+					usage.map((entry) => [entry.kind, entry.provider, entry.model, entry.note]),
+					[
+						["subagent", "usage-test", faux.getModel().id, id],
+						["subagent", "usage-test", faux.getModel().id, id],
+					],
+				);
+				const parentTokens = entries.reduce(
+					(sum, entry) =>
+						sum +
+						(entry.type === "message" && entry.message.role === "assistant" ? entry.message.usage.totalTokens : 0),
+					0,
+				);
+				const childTokens = usage.reduce((sum, entry) => sum + entry.usage.totalTokens, 0);
+				assert.ok(childTokens > 0);
+				assert.equal(session.getSessionStats().tokens.total, parentTokens + childTokens);
+				// Billed while the child ran, before its tool result.
+				assert.ok(entries.indexOf(usage.at(-1)!) < entries.indexOf(toolResult));
+				assert.match(JSON.stringify(session.messages.at(-1)), /parent done/);
+			} finally {
+				session.dispose();
+			}
+		} finally {
+			for (const [key, value] of Object.entries(old)) {
+				if (value === undefined) delete process.env[key];
+				else process.env[key] = value;
+			}
 			rmSync(root, { recursive: true, force: true });
 		}
 	},

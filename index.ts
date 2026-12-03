@@ -26,10 +26,10 @@ import {
 	type SingleResult,
 } from "./sdk-orchestration-core.ts";
 import {
-	aggregateNestedUsage,
 	boundFinalHandoff,
 	boundText,
 	FINAL_HANDOFF_MAX_BYTES,
+	type UsageCallback,
 	validateChildCwd,
 } from "./sdk-runner-core.ts";
 import { ActiveRunRegistry, type RunSnapshot } from "./run-registry.ts";
@@ -203,6 +203,15 @@ export default function (pi: ExtensionAPI, sdkServices = createLazySdkRunnerServ
 	// Children write their transcripts here, so the parent can search what a subagent did.
 	const transcriptDir = join(tmpdir(), `pi-subagent-transcripts-${randomBytes(8).toString("hex")}`);
 	const sessions = new ResumableSessions({ transcriptDir });
+	// Children can outlive the parent session that started them; their usage must not reach the next one.
+	let parentSession = 0;
+	/** Add a child's usage to the parent session's footer cost and /session, by model, as it is billed. */
+	const billTo = (resumeId: string): UsageCallback => {
+		const session = parentSession;
+		return (record) => {
+			if (session === parentSession) pi.appendUsage({ kind: "subagent", ...record, note: resumeId });
+		};
+	};
 
 	/** Validate every item, then check out the resumed sessions, so a bad call fails before anything runs. */
 	const prepare = (items: readonly DispatchItem[], ctx: ExtensionContext): PreparedItem[] => {
@@ -246,7 +255,7 @@ export default function (pi: ExtensionAPI, sdkServices = createLazySdkRunnerServ
 				if (started) {
 					const resumeId = sessions.reserve();
 					const transcriptFile = sessions.transcriptFile(resumeId);
-					prepared.push({ ...started, task, timeoutSeconds, resumeId, transcriptFile });
+					prepared.push({ ...started, task, timeoutSeconds, resumeId, transcriptFile, onUsage: billTo(resumeId) });
 				} else prepared.push({ ...sessions.checkout(item.resume!), task, timeoutSeconds, resumeId: item.resume! });
 			});
 		} catch (error: unknown) {
@@ -279,6 +288,7 @@ export default function (pi: ExtensionAPI, sdkServices = createLazySdkRunnerServ
 	};
 
 	pi.on("session_shutdown", () => {
+		parentSession++;
 		// Timed-out work can still be settling after its tool result has returned.
 		runRegistry.shutdown({ preserveActive: true });
 		sessions.shutdown();
@@ -424,7 +434,6 @@ export default function (pi: ExtensionAPI, sdkServices = createLazySdkRunnerServ
 					],
 					isError: results.some(isFailedResult),
 					details: makeDetails("parallel")(results),
-					usage: aggregateNestedUsage(results.map((item) => item.usage)),
 				};
 			}
 
@@ -455,7 +464,6 @@ export default function (pi: ExtensionAPI, sdkServices = createLazySdkRunnerServ
 				],
 				isError: isFailedResult(result),
 				details: makeDetails("single")([result]),
-				usage: aggregateNestedUsage([result.usage]),
 			};
 		},
 
