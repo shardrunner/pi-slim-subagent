@@ -390,7 +390,8 @@ export function billedUsage(event: AgentSessionEvent, model: ChildModel): UsageR
 export function subscribeUsage(session: SessionLike, model: ChildModel, onUsage: UsageCallback): void {
 	session.subscribe((event) => {
 		const record = billedUsage(event, model);
-		if (record === undefined) return;
+		// Failed attempts that billed nothing, such as retried provider errors, would only add empty entries.
+		if (record === undefined || (record.usage.totalTokens === 0 && record.usage.cost?.total === 0)) return;
 		try {
 			onUsage(record);
 		} catch (error: unknown) {

@@ -204,12 +204,12 @@ export default function (pi: ExtensionAPI, sdkServices = createLazySdkRunnerServ
 	const transcriptDir = join(tmpdir(), `pi-subagent-transcripts-${randomBytes(8).toString("hex")}`);
 	const sessions = new ResumableSessions({ transcriptDir });
 	// Children can outlive the parent session that started them; their usage must not reach the next one.
-	let parentSession = 0;
+	let parentGeneration = 0;
 	/** Add a child's usage to the parent session's footer cost and /session, by model, as it is billed. */
 	const billTo = (resumeId: string): UsageCallback => {
-		const session = parentSession;
+		const generation = parentGeneration;
 		return (record) => {
-			if (session === parentSession) pi.appendUsage({ kind: "subagent", ...record, note: resumeId });
+			if (generation === parentGeneration) pi.appendUsage({ kind: "subagent", ...record, note: resumeId });
 		};
 	};
 
@@ -288,7 +288,7 @@ export default function (pi: ExtensionAPI, sdkServices = createLazySdkRunnerServ
 	};
 
 	pi.on("session_shutdown", () => {
-		parentSession++;
+		parentGeneration++;
 		// Timed-out work can still be settling after its tool result has returned.
 		runRegistry.shutdown({ preserveActive: true });
 		sessions.shutdown();

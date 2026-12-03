@@ -16,6 +16,7 @@ import type { ChildModel } from "./models.ts";
 import { isForbiddenPiJsonModeArgv } from "./sdk-smoke.ts";
 import {
 	billedUsage,
+	subscribeUsage,
 	boundText,
 	collectSdkTask,
 	createEmptyUsage,
@@ -80,6 +81,28 @@ test("bounds text by aggregate UTF-8 byte and line budgets", () => {
 	});
 	assert.equal(boundedByLines.split("\n").length <= 5, true);
 	assert.equal(boundedByLines.endsWith("[Output truncated.]"), true);
+});
+
+test("a child's failed attempts that billed nothing are not recorded", () => {
+	let listener!: (event: { type: string; [key: string]: unknown }) => void;
+	const session = { subscribe: (l: typeof listener) => ((listener = l), () => {}) } as never;
+	const records: unknown[] = [];
+	subscribeUsage(session, { provider: "p", id: "m" } as never, (record) => records.push(record));
+	const usage = (tokens: number) => ({
+		input: tokens,
+		output: 0,
+		cacheRead: 0,
+		cacheWrite: 0,
+		totalTokens: tokens,
+		cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 },
+	});
+	const reply = (tokens: number) => ({
+		type: "message_end",
+		message: { role: "assistant", provider: "p", model: "m", usage: usage(tokens) },
+	});
+	listener(reply(0));
+	listener(reply(5));
+	assert.deepEqual(records, [{ provider: "p", model: "m", usage: usage(5) }]);
 });
 
 test("bills what pi counts in a child session: replies, compaction summaries and usage entries", () => {
