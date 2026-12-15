@@ -255,12 +255,11 @@ export default function (pi: ExtensionAPI, sdkServices = createLazySdkRunnerServ
 					prepared.push({ ...started, task, timeoutSeconds, resumeId, transcriptFile, onUsage: billTo(resumeId) });
 				} else {
 					// A given thinking level is applied to the resumed session; unset, it keeps its current one.
-					const { thinkingLevel } = item;
 					prepared.push({
 						...sessions.checkout(item.resume!),
 						task,
 						timeoutSeconds,
-						thinkingLevel,
+						thinkingLevel: item.thinkingLevel,
 						resumeId: item.resume!,
 					});
 				}
