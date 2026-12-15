@@ -5,3 +5,6 @@ coverage/
 .env
 .env.*
 !.env.example
+# Written when pi installs this package with pnpm (npmCommand); the repo uses npm
+pnpm-lock.yaml
+pnpm-workspace.yaml
