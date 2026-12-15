@@ -234,8 +234,8 @@ export async function runSingleAgent(
 	try {
 		if (context.signal?.aborted) throw new Error("Subagent was aborted before it started");
 		currentResult.startedAt = Date.now();
-		// A resumed session keeps the level it started with; the runner reports the live level once known.
-		const thinkingLevel = request.session === undefined ? request.thinkingLevel : undefined;
+		// A resumed session runs at a given level, or else keeps its own; the runner reports the live level once known.
+		const { thinkingLevel } = request;
 		const activeRun = context.runRegistry?.start({
 			model: modelReference(model),
 			task: request.task,

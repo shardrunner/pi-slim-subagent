@@ -219,9 +219,6 @@ export default function (pi: ExtensionAPI, sdkServices = createLazySdkRunnerServ
 		const scoped = ctx.scopedModels.length > 0;
 		const fresh = items.map((item) => {
 			if (item.resume !== undefined) {
-				if (item.thinkingLevel !== undefined) {
-					throw new Error("A resumed subagent keeps its thinkingLevel; pass only resume and task");
-				}
 				// Naming the model it already runs on is harmless. Another model must fail: dropping it
 				// would let the parent believe a different model did the work. An unknown id fails at checkout.
 				const held = item.model === undefined ? undefined : sessions.modelOf(item.resume);
@@ -256,7 +253,17 @@ export default function (pi: ExtensionAPI, sdkServices = createLazySdkRunnerServ
 					const resumeId = sessions.reserve();
 					const transcriptFile = sessions.transcriptFile(resumeId);
 					prepared.push({ ...started, task, timeoutSeconds, resumeId, transcriptFile, onUsage: billTo(resumeId) });
-				} else prepared.push({ ...sessions.checkout(item.resume!), task, timeoutSeconds, resumeId: item.resume! });
+				} else {
+					// A given thinking level is applied to the resumed session; unset, it keeps its current one.
+					const { thinkingLevel } = item;
+					prepared.push({
+						...sessions.checkout(item.resume!),
+						task,
+						timeoutSeconds,
+						thinkingLevel,
+						resumeId: item.resume!,
+					});
+				}
 			});
 		} catch (error: unknown) {
 			for (const { model, session, resumeId } of prepared) {
@@ -372,7 +379,7 @@ export default function (pi: ExtensionAPI, sdkServices = createLazySdkRunnerServ
 		description: [
 			"Delegate focused, self-contained tasks to subagents; several tasks run in parallel.",
 			"Do not run expensive operations such as builds in parallel.",
-			"To continue a subagent with its context, pass the id from its result as resume with only a new task, within 55 minutes of its last use.",
+			"To continue a subagent with its context, pass the id from its result as resume with a new task, within 55 minutes of its last use; it keeps its model, and a given thinkingLevel applies from then on.",
 			"Omit optional parameters to use their defaults.",
 		].join(" "),
 		parameters: SubagentParams,

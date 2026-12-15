@@ -375,13 +375,22 @@ test(
 			assert.equal(foreign.isError, true);
 			assert.match(JSON.stringify(foreign.content), /claude-code\/faux is not available to subagents; pass model/);
 			assert.equal((foreign.details as any).results[0].resumeId, undefined);
-			await assert.rejects(
-				invoke("subagent", { tasks: [{ resume: id, thinkingLevel: "low", task: "x" }] }),
-				/keeps its thinkingLevel/,
-			);
-			faux.setResponses([fauxAssistantMessage("walnut once more")]);
+			// A thinking level given with resume applies from that prompt on; later resumes keep it.
+			assert.notEqual((created.details as any).results[0].thinkingLevel, "low");
+			const resumedLevels: unknown[] = [];
+			const recordResumedLevel =
+				(reply: string) => (_context: unknown, options: { reasoning?: unknown } | undefined) => {
+					resumedLevels.push(options?.reasoning);
+					return fauxAssistantMessage(reply);
+				};
+			faux.setResponses([recordResumedLevel("relevelled"), recordResumedLevel("walnut once more")]);
+			const relevelled = await invoke("subagent", { tasks: [{ resume: id, thinkingLevel: "low", task: "x" }] });
+			assert.equal(relevelled.isError, false);
+			assert.equal((relevelled.details as any).results[0].thinkingLevel, "low");
 			const afterRejections = await invoke("subagent", { tasks: [{ resume: id, task: "And again?" }] });
 			assert.match(JSON.stringify(afterRejections.content), /walnut once more/);
+			assert.equal((afterRejections.details as any).results[0].thinkingLevel, "low");
+			assert.deepEqual(resumedLevels, ["low", "low"]);
 
 			// A child still stopping after a timeout keeps its id, which reads as running until it settles.
 			let finishSlowReply!: () => void;

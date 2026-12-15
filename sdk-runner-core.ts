@@ -760,7 +760,7 @@ export async function collectSdkTask(
 		}
 	};
 
-	// The session's live level: the requested one, or the settings default when none was requested or it was resumed.
+	// The session's live level: the requested one as pi clamped it to the model, else the settings default or, when resumed, its last level.
 	const thinkingLevel = (session as { thinkingLevel?: unknown }).thinkingLevel;
 	if (isThinkingLevel(thinkingLevel)) {
 		result.thinkingLevel = thinkingLevel;

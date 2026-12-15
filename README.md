@@ -139,9 +139,10 @@ context:
 }
 ```
 
-- A resumed subagent keeps its model and thinking level. Passing `thinkingLevel` or a
-  different `model` with `resume` is rejected; naming the model it already runs on is
-  accepted.
+- A resumed subagent keeps its model: a different `model` with `resume` is rejected, naming
+  the model it already runs on is accepted.
+- A `thinkingLevel` with `resume` applies from that prompt on, also to later resumes; without
+  one, the subagent keeps its current level.
 - Subagent sessions are live objects in the Pi process. An id stops working 55 minutes after the
   subagent's last use, and after `/reload`, `/new`, `/resume`, `/fork` or a Pi restart.
 - A subagent that failed, timed out or was aborted can still be resumed, for example to

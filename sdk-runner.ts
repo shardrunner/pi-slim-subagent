@@ -1,4 +1,5 @@
 import type {
+	AgentSession as PiAgentSession,
 	DefaultResourceLoader,
 	ModelRegistry,
 	ModelRuntime,
@@ -295,6 +296,13 @@ async function runSdkTaskImpl(
 		};
 	}
 
+	const resumedSession = request.session as (AgentSession & Pick<PiAgentSession, "setThinkingLevel">) | undefined;
+	// Before any timer starts: a resumed session runs at a newly requested level from this prompt on.
+	// Pi clamps it to the model and records the change in the child's transcript.
+	if (resumedSession !== undefined && request.thinkingLevel !== undefined) {
+		resumedSession.setThinkingLevel(request.thinkingLevel);
+	}
+
 	let cancellation: SdkTaskCancellation;
 	try {
 		cancellation = createSdkTaskCancellation(request, options.timerApi);
@@ -303,7 +311,6 @@ async function runSdkTaskImpl(
 	}
 
 	const sessionSetupStartedAt = now();
-	const resumedSession = request.session as AgentSession | undefined;
 	const setupPromise =
 		resumedSession !== undefined
 			? Promise.resolve(resumedSession)
